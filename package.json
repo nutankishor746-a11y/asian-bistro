@@ -1,0 +1,23 @@
+{
+  "name": "asian-bistro-v4",
+  "version": "4.8.1",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js",
+    "test:security": "node test.security.js",
+    "check": "node --check server.js && node --check lib/auth.js && node --check lib/config.js && node --check lib/db.js && node --check lib/security.js && node --check lib/validate.js && node --check public/app.js && node --check public/admin.js && node --check public/sw.js && node --check scripts/hash-password.js && node --check test.js && node --check test.security.js && node --check lib/backup.js && node --check lib/gst.js && node --check scripts/backup.js && node --check scripts/restore.js && node --check test.stability.js && node --check scripts/setup-secure.js",
+    "hash-password": "node scripts/hash-password.js",
+    "audit:deps": "npm audit --audit-level=moderate",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
+    "test:stability": "node test.stability.js",
+    "setup:secure": "node scripts/setup-secure.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "optionalDependencies": {
+    "web-push": "^3.6.7"
+  }
+}

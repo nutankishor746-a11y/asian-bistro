@@ -1,0 +1,233 @@
+{
+  "restaurantName": "ASIAN BISTRO",
+  "tagline": "A journey through the flavours of Asia",
+  "phone": "7868488468",
+  "currency": "INR",
+  "currencySymbol": "₹",
+  "address": "",
+  "instagram": "",
+  "tableCount": 20,
+  "menu": [
+    {
+      "category": "Soup",
+      "price": 199,
+      "items": [
+        "Tom Yum Soup",
+        "Classic Hot & Sour Soup",
+        "Lemon Coriander",
+        "Sweet Corn Soup",
+        "Manchow Soup",
+        "Laksa Soup",
+        "Asian Spinach Soup",
+        "Garlic Broth Vegetable Clear Soup",
+        "Ramen Soup",
+        "Tom Kha Soup"
+      ]
+    },
+    {
+      "category": "Salad",
+      "price": 199,
+      "items": [
+        "Healthy Sprouted Salad with Tofu",
+        "Oriental Green Salad",
+        "Som Tom",
+        "Snow Peas with Green Salad (Coconut with Garlic Flavor)"
+      ]
+    },
+    {
+      "category": "Starters",
+      "price": 299,
+      "items": [
+        "Tofu in Thai Peanut Sauce",
+        "Water Chestnut (Chili Plum / Hunan / Kung Pao Sauce)",
+        "Honey Chili Lotus Stem",
+        "Crispy Lotus Stem in Salt and Pepper",
+        "Crackling Mandarin Spinach",
+        "Burnt Garlic Tofu",
+        "Cheese Corn Crispy Spring Roll",
+        "Stir Fry Tofu",
+        "Crispy Vegetables in Spicy Sambhal Sauce",
+        "Wok Tossed Paneer in Chili Basil Sauce",
+        "Vegetable Turnip Cake",
+        "Honey Chili Potato",
+        "Stir Fried Soya Chaap",
+        "Chili Garlic Soya Chaap",
+        "Classic Chilli (Paneer or Mushroom)",
+        "Garlic Wontons"
+      ]
+    },
+    {
+      "category": "Edamame & Asparagus",
+      "price": 399,
+      "items": [
+        "Spiced Edamame",
+        "Steamed Edamame",
+        "Spiced Tender Asparagus"
+      ]
+    },
+    {
+      "category": "Dimsum",
+      "price": 349,
+      "items": [
+        "Vegetable Ragi Dimsums",
+        "Shanghai Dimsums (Pan Fried)",
+        "Stir Fry Beans with Pok Choy & Shiitake Mushroom Dimsums",
+        "Chilli Garlic Dimsums",
+        "Edamame Har Gow",
+        "Chives, Cheese & Spinach Dimsums",
+        "Crystal Clear Water Chestnut Broccoli Dimsums",
+        "Exotics Green Dimsum",
+        "Lemongrass Tofu in Basil Dimsum",
+        "Charcoal Dimsum",
+        "Farm Vegetable Gyoza",
+        "Crystal Dimsum"
+      ]
+    },
+    {
+      "category": "Dimsum",
+      "price": 549,
+      "items": [
+        "Assorted Dimsum Basket"
+      ]
+    },
+    {
+      "category": "Sushi",
+      "price": 399,
+      "items": [
+        "Fusion American Roll",
+        "Wasabi Infused Vegetable Roll",
+        "Crispy Tanuki Roll",
+        "Spicy Asparagus Roll",
+        "Avocado Nigeria Roll",
+        "Spicy Cucumber with Carrot Uramaki",
+        "Truffle Edamame Maki Roll",
+        "Crispy Mushroom Uramaki"
+      ]
+    },
+    {
+      "category": "Sushi",
+      "price": 649,
+      "items": [
+        "Assorted Sushi Platter"
+      ]
+    },
+    {
+      "category": "Bao",
+      "price": 349,
+      "items": [
+        "Spicy Asparagus Bao",
+        "Water Chestnut Tofu Bao",
+        "Crispy Vegetable Bao"
+      ]
+    },
+    {
+      "category": "Rice",
+      "price": 279,
+      "items": [
+        "Butterfly Pea Flower Blue Jasmine Rice",
+        "Steamed Jasmine Rice",
+        "Wok Tossed Garlic Rice",
+        "AB's Signature Chili Coriander Fried Rice",
+        "Classic Fried Rice",
+        "Hot Schezwan Rice",
+        "Oriental Fried Rice",
+        "Truffle Jasmine Rice with Thai Basil"
+      ]
+    },
+    {
+      "category": "Noodles",
+      "price": 279,
+      "items": [
+        "Wok Tossed Hakka Noodles",
+        "Classic Pad Thai Noodles",
+        "Flavored Pan Fried Noodles",
+        "Stir Fried Udon Noodles",
+        "Chili Garlic Noodles",
+        "Vegetable Hakka Noodles"
+      ]
+    },
+    {
+      "category": "Main Course",
+      "price": 299,
+      "items": [
+        "Exotic Vegetables in Black Bean Sauce",
+        "Stir Fried Wild Mushrooms in Spicy Soy Sauce",
+        "Crispy Vegetables in Hot Basil Sauce",
+        "Exotic Vegetables in Hot Basil Sauce",
+        "Oriental Vegetables in Thai Curry (Red / Green / Yellow)",
+        "Steamed Tofu in Ginger Sauce",
+        "Tofu with Oriental Vegetables in Hunan Sauce",
+        "Paneer with Asian Greens in Fiery Pepper Sauce",
+        "Hand Picked Greens in Chili Coriander Sauce",
+        "Mapo Tofu",
+        "Classic Stir Fried Greens",
+        "Hand Picked Vegetables in Kung Pao Sauce",
+        "Exotic Vegetable in Garlic Wine Sauce",
+        "Vegetables Manchurian",
+        "Saute Veg with Tofu in Black Pepper Sauce",
+        "Aromatic Bowl with Cottage Cheese",
+        "Bangkok Bowl with Vegetables",
+        "Teriyaki Meal in a Bowl with Tofu"
+      ]
+    },
+    {
+      "category": "Dessert",
+      "price": 149,
+      "items": [
+        "Sizzling Brownie with Ice Cream",
+        "AB's Honey Noodles",
+        "Fried Ice Cream"
+      ]
+    },
+    {
+      "category": "Beverages",
+      "price": 199,
+      "items": [
+        "Spicy Guava Delight",
+        "Iced Tea (Passion Fruit / Lemon / Peach / Strawberry / Orange)",
+        "Virgin Pina Colada",
+        "Virgin Mojito (Classic / Green Apple / Watermelon / Passion Fruit / Peach / Orange)",
+        "Fruit Punch (Blend of Fruits with Ice Cream)",
+        "Berry Sweet Heart",
+        "Cold Coffee (Hazelnut / Caramel / Banana / Vanilla)",
+        "Milk Shakes (Flavours available)"
+      ]
+    },
+    {
+      "category": "Quenchers",
+      "price": 149,
+      "items": [
+        "Energy Drink"
+      ]
+    },
+    {
+      "category": "Quenchers",
+      "price": 79,
+      "items": [
+        "Fresh Fruit Juice"
+      ]
+    },
+    {
+      "category": "Quenchers",
+      "price": 49,
+      "items": [
+        "Fresh Lime Soda",
+        "Aerated Beverages"
+      ]
+    },
+    {
+      "category": "Quenchers",
+      "price": 20,
+      "items": [
+        "Bottled Water"
+      ]
+    },
+    {
+      "category": "Chef's Special",
+      "price": 1199,
+      "items": [
+        "Omakase – 7 Course Chef-Curated Meal"
+      ]
+    }
+  ]
+}

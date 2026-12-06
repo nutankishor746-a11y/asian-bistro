@@ -1,0 +1,4 @@
+# Replace domain, install Caddy, and point DNS to the server. Node must be bound to 127.0.0.1:3001.
+restaurant.example.com {
+    reverse_proxy 127.0.0.1:3001
+}

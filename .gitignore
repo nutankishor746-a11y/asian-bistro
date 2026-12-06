@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+data/*
+!data/restaurant.json
+!data/orders.json
+backups/
+*.sqlite*
+*.before-restore-*
+.DS_Store

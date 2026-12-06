@@ -1,0 +1,18 @@
+[
+  {
+    "id": "AB-TEST-001",
+    "table": "1",
+    "customer": "Test guest",
+    "notes": "",
+    "items": [
+      {
+        "name": "Test dish",
+        "qty": 1,
+        "price": 100
+      }
+    ],
+    "total": 100,
+    "status": "Completed",
+    "createdAt": 1700000000000
+  }
+]

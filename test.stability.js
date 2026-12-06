@@ -1,0 +1,46 @@
+'use strict';
+// Tests deliberately ignore operator credentials and .env. Use isolated fixtures.
+for (const k of Object.keys(process.env)) if (/^(ADMIN_|GST_|RATE_|REQUIRE_|ALLOWED_|BACKUP_|SESSION_SECRET$|TRUST_PROXY$|DATA_DIR$|NODE_ENV$|HOST$|PORT$|VAPID_SUBJECT$|ENABLE_HSTS$|GUEST_|ADMIN_)/.test(k)) delete process.env[k];
+process.env.AB_SKIP_ENV_FILE='true';
+const assert=require('node:assert/strict'); const fs=require('node:fs'); const path=require('node:path'); const os=require('node:os'); const {spawn,spawnSync}=require('node:child_process'); const {DatabaseSync}=require('node:sqlite');
+const {openDatabase}=require('./lib/db'); const {snapshot}=require('./lib/backup'); const {taxBreakdown,fiscalYear,issueInvoice,gstConfig}=require('./lib/gst');
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'ab-stability-')), dir=path.join(root,'data'), backups=path.join(root,'backup');fs.mkdirSync(dir);for(const f of ['restaurant.json','orders.json']) fs.copyFileSync(path.join(__dirname,f==='orders.json'?'test-fixtures':'data',f),path.join(dir,f));
+const port=19238,base=`http://127.0.0.1:${port}`,pass='Stability-Test-Password-2026!';
+const env={...process.env,PORT:String(port),HOST:'127.0.0.1',NODE_ENV:'development',DATA_DIR:dir,BACKUP_DIR:backups,BACKUP_ENABLED:'true',ADMIN_PASSWORD:pass,ADMIN_PASSWORD_HASH:'',ADMIN_TOTP_SECRET:'',REQUIRE_MFA:'false',REQUIRE_HTTPS:'false',ALLOWED_HOSTS:'',ALLOWED_ORIGINS:'',TRUST_PROXY:'0',RATE_ORDER_MAX:'3',GST_ENABLED:'true',GSTIN:'22ABCDE1234F1Z5',GST_LEGAL_NAME:'Test Restaurant',GST_ADDRESS:'Test Road',GST_STATE:'Chhattisgarh',GST_SAC:'996331',GST_RATE:'5'};
+class Client {
+ constructor(){this.cookies=new Map();this.csrf='';}
+ async req(url,method='GET',body,expected=200){const h={'Content-Type':'application/json'};if(this.cookies.size) h.Cookie=[...this.cookies].map(x=>x.join('=')).join('; ');if(this.csrf)h['X-CSRF-Token']=this.csrf;const r=await fetch(base+url,{method,headers:h,...(method!=='GET'?{body:JSON.stringify(body||{})}:{})});for(const c of r.headers.getSetCookie()){const pair=c.split(';')[0],n=pair.indexOf('=');if(/Max-Age=0/i.test(c))this.cookies.delete(pair.slice(0,n));else this.cookies.set(pair.slice(0,n),pair.slice(n+1));}const d=await r.json();assert.equal(r.status,expected,`${method} ${url}: ${JSON.stringify(d)}`);if(d.csrfToken)this.csrf=d.csrfToken;return d;}
+}
+(async()=>{let child;try{
+ const legacy=openDatabase(dir);const count=legacy.readState().orders.length;legacy.updateState(s=>{s.sessions.push({id:'migration-test',table:'20',status:'Closed',token:'a'.repeat(36),code:'123456',devices:[{token:'b'.repeat(36)}]});s.joins.push({id:'legacy-join',secret:'c'.repeat(36),deviceToken:'d'.repeat(36),status:'Approved'});});legacy.db.close();
+ child=spawn(process.execPath,['server.js'],{cwd:__dirname,env,stdio:['ignore','ignore','pipe']});let err='';child.stderr.on('data',d=>err+=d);for(let i=0;i<100;i++){try{if((await fetch(base+'/api/health')).ok)break;}catch{}if(i===99)throw Error(err);await new Promise(r=>setTimeout(r,70));}
+ const admin=new Client(),guests=Array.from({length:25},()=>new Client());await admin.req('/api/admin/login','POST',{password:pass});
+ // 400 menu reads, 25 joins and 200 status polls, all one loopback IP.
+ let dish;for(let batch=0;batch<16;batch++){const data=await Promise.all(guests.map(g=>g.req('/api/menu')));dish=data[0].items[0];}
+ const joins=await Promise.all(guests.map((g,i)=>g.req('/api/join/request','POST',{table:String(i%20+1)},201)));
+ const duplicate=await guests[0].req('/api/join/request','POST',{table:'1'},201);assert.equal(duplicate.id,joins[0].id);
+ for(let batch=0;batch<8;batch++)await Promise.all(guests.map((g,i)=>g.req('/api/join/status','POST',{table:String(i%20+1)}).then(d=>assert.equal(d.status,'Pending'))));
+ for(const j of joins)await admin.req('/api/admin/join','POST',{id:j.id,action:'approve'});
+ await Promise.all(guests.map((g,i)=>g.req('/api/join/status','POST',{table:String(i%20+1)}).then(d=>assert.equal(d.status,'Approved'))));
+ const orders=[];for(let round=0;round<2;round++)orders.push(...await Promise.all(guests.map((g,i)=>g.req('/api/orders','POST',{table:String(i%20+1),requestId:`load-order-${i}-${round}`,items:[{id:dish.id,qty:1,price:dish.price}]},201))));
+ const place=(g,i,id,expected)=>g.req('/api/orders','POST',{table:String(i%20+1),requestId:id,items:[{id:dish.id,qty:1,price:dish.price}]},expected);
+ orders.push(await place(guests[0],0,'device-limit-third',201));await place(guests[0],0,'device-limit-fourth',429);orders.push(await place(guests[1],1,'other-device-third',201));
+ for(const o of orders)await admin.req('/api/admin/orders/'+o.id,'PATCH',{status:'Completed'});
+ const p=(await guests[0].req('/api/bill/request','POST',{table:'1',method:'Counter'})).payment;assert.equal(p.gst.rate,5);await admin.req('/api/admin/payment','POST',{id:p.id,action:'confirm'});
+ const paid=(await guests[0].req('/api/bill?table=1')).payment;assert(paid.invoice.number);assert.equal(Math.round((paid.invoice.taxable+paid.invoice.cgst+paid.invoice.sgst)*100),Math.round(paid.total*100));
+ const p2=(await guests[1].req('/api/bill/request','POST',{table:'2',method:'Counter'})).payment;await admin.req('/api/admin/payment','POST',{id:p2.id,action:'confirm',manualInvoice:true});assert.equal((await guests[1].req('/api/bill?table=2')).payment.invoiceManualRequired,true);
+ const st=await admin.req('/api/admin/state');assert.equal(st.orders.length,count+52);assert.equal(st.payments.filter(p=>p.invoice).length,1);
+ await new Promise(r=>{child.once('exit',r);child.kill();});child=null;
+ const live=openDatabase(dir);const state=live.readState();assert(!state.sessions.some(x=>x.token||x.code||(x.devices||[]).some(d=>d.token)));assert(!state.joins.some(j=>j.secret||j.deviceToken));assert.equal(state.orders.length,count+52);
+ assert(fs.readdirSync(backups).some(x=>x.startsWith('snapshot-')),'startup backup missing');
+ const photo='a'.repeat(36)+'.jpg';fs.writeFileSync(path.join(live.photosDir,photo),Buffer.from([255,216,255,217]));const dest=snapshot(live.db,dir,backups,14,true);live.db.close();assert(fs.existsSync(path.join(dest,'photos',photo)));const backup=new DatabaseSync(path.join(dest,'v4.sqlite'));assert.equal(backup.prepare('PRAGMA integrity_check').get().integrity_check,'ok');assert.equal(JSON.parse(backup.prepare('SELECT body FROM state').get().body).orders.length,count+52);backup.close();
+ const restoreDir=path.join(root,'restored');const restored=spawnSync(process.execPath,['scripts/restore.js',dest,'--server-stopped'],{cwd:__dirname,env:{...env,DATA_DIR:restoreDir},encoding:'utf8'});assert.equal(restored.status,0,restored.stderr);const rdb=new DatabaseSync(path.join(restoreDir,'v4.sqlite'));const restoredState=JSON.parse(rdb.prepare('SELECT body FROM state').get().body);assert.equal(restoredState.orders.length,count+52);assert(restoredState.sessions.every(s=>!s.tokenHash&&!s.devices.length));assert.equal(rdb.prepare('SELECT count(*) n FROM admin_sessions').get().n,0);rdb.close();assert(fs.existsSync(path.join(restoreDir,'photos',photo)));
+ assert.deepEqual(taxBreakdown(105,5),{taxable:100,cgst:2.5,sgst:2.5,total:105,rate:5});assert.deepEqual(taxBreakdown(118,18),{taxable:100,cgst:9,sgst:9,total:118,rate:18});assert.equal(fiscalYear(Date.parse('2027-03-31T18:29:59Z')),2026);assert.equal(fiscalYear(Date.parse('2027-03-31T18:30:00Z')),2027);assert.throws(()=>gstConfig({GST_ENABLED:'true'}));const sample={gst:gstConfig(env),paidAt:Date.now(),total:50000};issueInvoice({},sample);assert(!sample.invoice);
+ const vm=require('node:vm');const source=fs.readFileSync(path.join(__dirname,'public/app.js'),'utf8');const startup=source.slice(source.lastIndexOf('(async () => {'),source.lastIndexOf('setInterval(() => refresh'));
+ for(const mode of ['pending','fresh','active']){
+   const ctx={busy:false,activeFlagKey:'flag',sessionStorage:{getItem:()=>null},table:'1',pendingJoin:mode==='pending'?{id:'original-request'}:null,hasSession:false,csrfToken:'',bill:null,resetCalls:0,pollCalls:0,refreshCalls:0,notice:()=>{},joinView:()=>{},api:async()=>{if(mode==='active')return {status:'Open'};throw Object.assign(Error('no guest cookie'),{status:401});},acceptBill:()=>{ctx.hasSession=true;},resetSession:()=>{ctx.resetCalls++;ctx.pendingJoin=null;},pollJoin:async()=>{ctx.pollCalls++;},refresh:async()=>{ctx.refreshCalls++;}};
+   await vm.runInNewContext(startup,ctx);assert.equal(ctx.refreshCalls,1);if(mode==='pending'){assert.equal(ctx.pendingJoin.id,'original-request');assert.equal(ctx.resetCalls,0);}if(mode==='fresh'){assert.equal(ctx.pollCalls,1);assert(ctx.pendingJoin.recovered);}if(mode==='active'){assert.equal(ctx.pollCalls,0);assert(ctx.hasSession);}
+ }
+ console.log('PASS: client startup simulation preserves pending approval and recovers a join cookie on fresh tab.');
+ console.log('PASS: 25 shared-IP clients, 400 menu reads, 200 pending polls, 52 successful orders, per-device limit, duplicate join, legacy credential cleanup, GST inclusive totals/manual opt-out, financial-year rollover, startup backup, photo backup, restore + revoked credentials.');
+ }finally{if(child&&child.exitCode===null)await new Promise(r=>{child.once('exit',r);child.kill();});fs.rmSync(root,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});
