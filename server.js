@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 const QR = require('./vendor/QRCode');
@@ -24,7 +25,7 @@ const {
     optionalString,
     amount,
     validateHttpsImageUrl,
-    validateJpegUpload,
+    validateDishUpload,
     validateQrUrl,
     validatePushSubscription,
     parseJsonBody
@@ -108,6 +109,22 @@ setInterval(() => {
     }
 }, 60000).unref();
 
+// Only explicitly public, non-secret responses are compressed. Private bills,
+// admin responses, auth and SSE never use compression or shared caching.
+function encodingFor(req) {
+    const accepted = new Map();
+    for (const part of String(req.headers['accept-encoding'] || '').split(',')) {
+        const [name, ...params] = part.trim().toLowerCase().split(';');
+        const q = params.find(x => x.trim().startsWith('q='));
+        const value = q ? Number(q.trim().slice(2)) : 1;
+        accepted.set(name, Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0);
+    }
+    const quality = name => accepted.get(name) ?? accepted.get('*') ?? 0;
+    return quality('br') > 0 && quality('br') >= quality('gzip') ? 'br' : quality('gzip') > 0 ? 'gzip' : '';
+}
+function matchesTag(req, tag) {
+    return String(req.headers['if-none-match'] || '').split(',').some(x => x.trim().replace(/^W\//, '') === tag.replace(/^W\//, '') || x.trim() === '*');
+}
 function send(req, res, status, payload, opts = {}) {
     const headers = buildHeaders(req, config, opts);
     if (opts.cookies && opts.cookies.length) {
@@ -116,9 +133,77 @@ function send(req, res, status, payload, opts = {}) {
     if (opts.retryAfter) {
         headers['Retry-After'] = String(opts.retryAfter);
     }
-    res.writeHead(status, headers);
     const isJson = (opts.contentType || 'application/json').startsWith('application/json');
-    res.end(isJson ? JSON.stringify(payload) : payload);
+    let body = isJson ? JSON.stringify(payload) : payload;
+    if (opts.cache && status === 200 && req.method === 'GET') {
+        // Weak validators work for identity and compressed representations.
+        const etag = 'W/"' + require('node:crypto').createHash('sha256').update(body).digest('hex') + '"';
+        headers.ETag = etag;
+        if (opts.cache === 'menu') headers['Cache-Control'] = 'public, no-cache';
+        if (opts.cache === 'photo') headers['Cache-Control'] = 'public, max-age=86400';
+        if (opts.compress) headers.Vary = 'Origin, Accept-Encoding';
+        else if (opts.cache === 'photo') headers.Vary = 'Origin';
+        // Private validators never use wildcard to skip a response; auth has
+        // already been checked and the tag includes the current bill/token.
+        if ((opts.cache !== 'private' || !String(req.headers['if-none-match'] || '').includes('*')) && matchesTag(req, etag)) {
+            res.writeHead(304, headers); return res.end();
+        }
+        if (opts.compress && Buffer.byteLength(body) >= 1024) {
+            const enc = encodingFor(req);
+            if (enc) {
+                const compress = enc === 'br' ? zlib.brotliCompress : zlib.gzip;
+                const options = enc === 'br' ? { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } } : { level: 6 };
+                return compress(body, options, (err, compressed) => {
+                    if (res.destroyed) return;
+                    if (!err && compressed.length < Buffer.byteLength(body)) {
+                        headers['Content-Encoding'] = enc; body = compressed;
+                    }
+                    res.writeHead(status, headers); res.end(body);
+                });
+            }
+        }
+    }
+    res.writeHead(status, headers);
+    res.end(body);
+}
+
+const adminSnapshots = new Map();
+let adminSnapshotBytes = 0;
+const rowDeltaKeys = new Set(['orders', 'payments', 'sessions', 'menu', 'joinRequests']);
+function adminSnapshot(data, previous) {
+    const json = JSON.stringify(data);
+    const revision = sha256(json);
+    const prior = adminSnapshots.get(previous)?.data;
+    if (!adminSnapshots.has(revision) && Buffer.byteLength(json) <= 8 * 1024 * 1024) {
+        const bytes = Buffer.byteLength(json);
+        adminSnapshots.set(revision, { data, bytes }); adminSnapshotBytes += bytes;
+        while (adminSnapshots.size > 8 || adminSnapshotBytes > 16 * 1024 * 1024) {
+            const key = adminSnapshots.keys().next().value;
+            adminSnapshotBytes -= adminSnapshots.get(key).bytes; adminSnapshots.delete(key);
+        }
+    }
+    if (previous === revision) return { revision, changes: {}, rows: {} };
+    if (!prior) return { revision, full: data };
+    const changes = {}, rows = {};
+    for (const [key, value] of Object.entries(data)) {
+        if (JSON.stringify(value) === JSON.stringify(prior[key])) continue;
+        if (rowDeltaKeys.has(key) && Array.isArray(value) && Array.isArray(prior[key]) &&
+            [...value, ...prior[key]].every(v => v && typeof v.id === 'string') &&
+            new Set(value.map(v=>v.id)).size === value.length && new Set(prior[key].map(v=>v.id)).size === prior[key].length) {
+            const old = new Map(prior[key].map(v => [v.id, JSON.stringify(v)]));
+            const ids = new Set(value.map(v => v.id));
+            const upsert = value.filter(v => old.get(v.id) !== JSON.stringify(v));
+            const remove = prior[key].filter(v => !ids.has(v.id)).map(v => v.id);
+            const order = value.map(v => v.id);
+            // Preserve exact original order, even if a record moves.
+            const removed = new Set(remove);
+            const defaultOrder = prior[key].filter(v => !removed.has(v.id)).map(v => v.id).concat(upsert.filter(v => !old.has(v.id)).map(v => v.id));
+            const patch = { upsert, remove, ...(JSON.stringify(defaultOrder) === JSON.stringify(order) ? {} : { order }) };
+            if (JSON.stringify(patch).length < JSON.stringify(value).length) { rows[key] = patch; continue; }
+        }
+        changes[key] = value;
+    }
+    return { revision, changes, rows };
 }
 
 function tableKey(table) {
@@ -409,7 +494,7 @@ const server = http.createServer(async (req, res) => {
             if (m !== 'GET') fail('Method not allowed', 405);
             limiter.consume(`menu:${ip}`, config.rateLimits.publicApiMax, 60000);
             const s = db.readState();
-            return send(req, res, 200, { restaurant: s.restaurant, items: s.menu, gstInclusive: Boolean(config.gst) });
+            return send(req, res, 200, { restaurant: s.restaurant, items: s.menu, gstInclusive: Boolean(config.gst) }, { cache: 'menu', compress: true });
         }
 
         // Public dish photos (strict UUID filename allowlist)
@@ -417,12 +502,12 @@ const server = http.createServer(async (req, res) => {
             if (m !== 'GET') fail('Method not allowed', 405);
             limiter.consume(`photo:${ip}`, config.rateLimits.publicApiMax, 60000);
             const name = p.slice('/api/photo/'.length);
-            if (!/^[a-f0-9]{36}\.jpg$/.test(name)) fail('Not found', 404);
+            if (!/^[a-f0-9]{36}\.(?:jpg|webp)$/.test(name)) fail('Not found', 404);
             const file = path.resolve(db.photosDir, name);
             if (!file.startsWith(db.photosDir + path.sep) || !fs.existsSync(file)) fail('Not found', 404);
             const st = fs.lstatSync(file);
             if (!st.isFile() || st.isSymbolicLink()) fail('Not found', 404);
-            return send(req, res, 200, fs.readFileSync(file), { kind: 'image', contentType: 'image/jpeg' });
+            return send(req, res, 200, fs.readFileSync(file), { kind: 'image', contentType: name.endsWith('.webp') ? 'image/webp' : 'image/jpeg', cache: 'photo' });
         }
 
         // Parse JSON body for state-changing API routes (tight per-route limits)
@@ -499,7 +584,7 @@ const server = http.createServer(async (req, res) => {
             if (p === '/api/admin/state') {
                 if (m !== 'GET') fail('Method not allowed', 405);
                 const s = db.readState();
-                return send(req, res, 200, {
+                const data = {
                     restaurant: s.restaurant,
                     menu: s.menu,
                     orders: s.orders,
@@ -515,11 +600,26 @@ const server = http.createServer(async (req, res) => {
                     settings: s.settings,
                     audit: s.audit,
                     pushKey: push && s.vapid ? s.vapid.publicKey : null,
-                    mfaEnabled: Boolean(config.adminTotpSecret),
-                    csrfToken: adminSess.csrf_token
-                });
+                    mfaEnabled: Boolean(config.adminTotpSecret)
+                };
+                if (u.searchParams.get('delta') === '1') {
+                    const previous = u.searchParams.get('since') || '';
+                    if (previous && !/^[a-f0-9]{64}$/.test(previous)) fail('Invalid revision');
+                    return send(req, res, 200, { ...adminSnapshot(data, previous), csrfToken: adminSess.csrf_token });
+                }
+                return send(req, res, 200, { ...data, csrfToken: adminSess.csrf_token });
             }
 
+            if (p === '/api/admin/report-day') {
+                if (m !== 'GET') fail('Method not allowed', 405);
+                const date = u.searchParams.get('date') || '';
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail('Invalid report date');
+                const s = db.readState();
+                const day = n => Number.isFinite(Number(n)) && n && Math.abs(Number(n)) < 8e15 ? new Date(Number(n) + 19800000).toISOString().slice(0, 10) : '';
+                return send(req, res, 200, { restaurant: s.restaurant,
+                    orders: s.orders.filter(o => day(o.createdAt) === date),
+                    payments: s.payments.filter(p => day(p.status === 'Paid' && p.paidAt ? p.paidAt : p.createdAt) === date) });
+            }
             if (p === '/api/admin/events') {
                 if (m !== 'GET') fail('Method not allowed', 405);
                 const ipSseCount = [...sseClients].filter(c => c.ipHash === ipHash).length;
@@ -596,12 +696,12 @@ const server = http.createServer(async (req, res) => {
                 let image = '';
                 if (rawImg) {
                     if (rawImg.startsWith('data:')) {
-                        const bytes = validateJpegUpload(rawImg);
-                        const fileName = `${randomToken(18)}.jpg`;
+                        const { bytes, extension } = validateDishUpload(rawImg);
+                        const fileName = `${randomToken(18)}.${extension}`;
                         const outPath = path.join(db.photosDir, fileName);
                         fs.writeFileSync(outPath, bytes, { mode: 0o600 });
                         image = `/api/photo/${fileName}`;
-                    } else if (/^\/api\/photo\/[a-f0-9]{36}\.jpg$/.test(rawImg)) {
+                    } else if (/^\/api\/photo\/[a-f0-9]{36}\.(?:jpg|webp)$/.test(rawImg)) {
                         const photoFile = path.resolve(db.photosDir, path.basename(rawImg));
                         if (!photoFile.startsWith(db.photosDir + path.sep) || !fs.existsSync(photoFile)) {
                             fail('Referenced dish photo not found');
@@ -663,6 +763,7 @@ const server = http.createServer(async (req, res) => {
                     s.restaurant = { name, tagline, phone, tableCount: count };
                 });
                 db.logSecurityEvent('INFO', 'ADMIN_SETTINGS_UPDATE', ipHash, { tableCount: count });
+                emit('update', 'Restaurant settings updated');
                 return send(req, res, 200, { ok: true });
             }
 
@@ -711,6 +812,7 @@ const server = http.createServer(async (req, res) => {
                     return newTable(s, table);
                 });
                 db.logSecurityEvent('INFO', 'ADMIN_SESSION_OPEN', ipHash, { table, sessionId: created.id });
+                emit('update', 'Table opened');
                 return send(req, res, 201, { id: created.id });
             }
 
@@ -1008,7 +1110,7 @@ const server = http.createServer(async (req, res) => {
             const table = resolveRequestedTable(s, req, u, null);
             const authGuest = authenticateGuest(s, req, table, cookies);
             guestLimit("bill-read", authGuest, config.rateLimits.billReadMax, 60000);
-            return send(req, res, 200, { ...view(s, authGuest.session), csrfToken: authGuest.match.record.csrfToken || '' });
+            return send(req, res, 200, { ...view(s, authGuest.session), csrfToken: authGuest.match.record.csrfToken || '' }, { cache: 'private' });
         }
 
         if (p === '/api/bill/qr') {
@@ -1053,6 +1155,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 return authGuest.cookieName;
             });
+            emit('update', 'Guest session left');
             return send(req, res, 200, { ok: true }, {
                 cookies: [clearCookie(outCookie, cookieOpts(req, 'Lax', 0))]
             });
@@ -1208,7 +1311,8 @@ const server = http.createServer(async (req, res) => {
 
         return send(req, res, 200, fs.readFileSync(file), {
             kind: entry.kind,
-            contentType: entry.contentType
+            contentType: entry.contentType,
+            ...(entry.kind === 'static' ? { cache: 'static', compress: true } : {})
         });
     } catch (err) {
         if (!res.headersSent) {

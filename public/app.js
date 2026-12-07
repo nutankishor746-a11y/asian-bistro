@@ -33,6 +33,11 @@ let nextMenuAt = 0;
 let gstInclusive = false;
 let sessionEpoch = 0;
 let refreshing = false;
+let nextBillAt = 0;
+let nextJoinAt = 0;
+let billTag = '';
+let taggedBill = null;
+let refreshAgain = false;
 
 $('#tableLabel').textContent = table === 'Takeaway' ? table : 'Table ' + table.padStart(2, '0');
 
@@ -45,16 +50,22 @@ document.addEventListener('error', e => {
 
 async function api(url, method = 'GET', data) {
     const headers = { 'Content-Type': 'application/json', 'X-Table': table };
+    if (method !== 'GET') { billTag = ''; taggedBill = null; }
     if (method !== 'GET' && csrfToken) {
         headers['X-CSRF-Token'] = csrfToken;
     }
+    const conditionalBill = method === 'GET' && url.startsWith('/api/bill?');
+    const epoch = sessionEpoch;
+    if (conditionalBill && billTag && taggedBill && bill) headers['If-None-Match'] = billTag;
     const r = await fetch(url, {
         method,
         credentials: 'same-origin',
         headers,
         ...(method !== 'GET' ? { body: JSON.stringify(data || {}) } : {})
     });
+    if (conditionalBill && r.status === 304 && epoch === sessionEpoch && taggedBill) return taggedBill;
     const d = await r.json();
+    if (conditionalBill && epoch === sessionEpoch && r.ok) { billTag = r.headers.get('ETag') || ''; taggedBill = d; }
     if (!r.ok) throw Object.assign(Error(d.error || 'Request failed'), { status: r.status, retryAfter: Number(r.headers.get('Retry-After') || 0) });
     return d;
 }
@@ -78,6 +89,7 @@ function resetSession() {
     $('#notice').hidden = true;
     $('#notice').textContent = '';
     sessionEpoch++;
+    billTag = ''; taggedBill = null; nextBillAt = 0; nextJoinAt = 0;
     hasSession = false;
     csrfToken = '';
     bill = null;
@@ -97,6 +109,7 @@ function applySession(d) {
     $('#notice').hidden = true;
     $('#notice').textContent = '';
     sessionEpoch++;
+    billTag = ''; taggedBill = null; nextBillAt = 0; nextJoinAt = 0;
     hasSession = true;
     csrfToken = d.csrfToken || csrfToken;
     bill = d.bill;
@@ -272,12 +285,13 @@ function change(id, d) {
     if (drawer === 'cart') cartView();
 }
 
-async function refresh() {
-    if (refreshing) return;
+async function refresh(force = false) {
+    if (force) { nextMenuAt = 0; nextBillAt = 0; nextJoinAt = 0; }
+    if (refreshing) { if (force) refreshAgain = true; return; }
     refreshing = true;
     try {
         if (Date.now() >= nextMenuAt) {
-        nextMenuAt = Date.now() + 15000 + Math.random() * 3000;
+        nextMenuAt = Date.now() + (document.hidden ? 60000 : 15000) + Math.random() * 3000;
         try {
         const d = await api('/api/menu');
         const snap = JSON.stringify(d);
@@ -300,8 +314,12 @@ async function refresh() {
         }
         } catch (err) { if (err.status === 429) nextMenuAt = Date.now() + Math.max(15000, (err.retryAfter || 30)*1000); if (!menu.length) notice(err.message); }
         }
-        if (pendingJoin && !hasSession && !busy) await pollJoin();
-        if (hasSession && !busy) {
+        if (pendingJoin && !hasSession && !busy && Date.now() >= nextJoinAt) {
+            nextJoinAt = Date.now() + (document.hidden ? 15000 : 3000);
+            await pollJoin();
+        }
+        if (hasSession && !busy && Date.now() >= nextBillAt) {
+            nextBillAt = Date.now() + (document.hidden ? 30000 : (drawer === 'bill' || bill?.status === 'Billing' ? 3000 : 15000));
             const epoch = sessionEpoch;
             try {
                 const v = await api('/api/bill?table=' + encodeURIComponent(table));
@@ -321,6 +339,7 @@ async function refresh() {
         }
     } finally {
         refreshing = false;
+        if (refreshAgain) { refreshAgain = false; refresh(true).catch(() => {}); }
     }
 }
 
@@ -329,6 +348,7 @@ function show(which) {
     $('#drawer').classList.add('open');
     $('#drawerTitle').textContent = which === 'cart' ? 'Your order' : 'Your table bill';
     which === 'cart' ? cartView() : billView();
+    if (which === 'bill') refresh(true).catch(() => {});
 }
 
 function cartView() {
@@ -599,3 +619,6 @@ $('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#close').click();
 })().catch(err => notice(err.message));
 
 setInterval(() => refresh().catch(() => {}), 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true).catch(() => {}); });
+window.addEventListener('online', () => refresh(true).catch(() => {}));
+window.addEventListener('pageshow', e => { if (e.persisted) refresh(true).catch(() => {}); });

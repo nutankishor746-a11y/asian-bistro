@@ -13,7 +13,7 @@ let moved=false;
 try {
     for(const f of ['v4.sqlite','restaurant.json','orders.json']) {const from=path.join(src,f);if(fs.existsSync(from)){fs.copyFileSync(from,path.join(stage,f));fs.chmodSync(path.join(stage,f),0o600);}}
     const photos=path.join(stage,'photos');fs.mkdirSync(photos,{mode:0o700});
-    if(fs.existsSync(path.join(src,'photos'))) for(const x of fs.readdirSync(path.join(src,'photos'),{withFileTypes:true})) if(x.isFile() && /^[a-f0-9]{36}\.jpg$/.test(x.name)){fs.copyFileSync(path.join(src,'photos',x.name),path.join(photos,x.name));fs.chmodSync(path.join(photos,x.name),0o600);}
+    if(fs.existsSync(path.join(src,'photos'))) for(const x of fs.readdirSync(path.join(src,'photos'),{withFileTypes:true})) if(x.isFile() && /^[a-f0-9]{36}\.(?:jpg|webp)$/.test(x.name)){fs.copyFileSync(path.join(src,'photos',x.name),path.join(photos,x.name));fs.chmodSync(path.join(photos,x.name),0o600);}
     const db=new DatabaseSync(path.join(stage,'v4.sqlite'));
     try {
         if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok') throw Error('Snapshot integrity check failed');

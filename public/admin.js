@@ -18,6 +18,14 @@ let audio;
 let pendingSound = false;
 let stream;
 let refreshing = false;
+let streamLive = false;
+let streamSeen = 0;
+let revision = '';
+let refreshPending = false;
+let nextAdminPoll = 0;
+let updateTask = null;
+let authEpoch = 0;
+let initializing = false;
 let known = new Set();
 let initial = true;
 const statuses = ['New', 'Accepted', 'Preparing', 'Ready', 'Completed', 'Cancelled'];
@@ -43,6 +51,7 @@ async function api(url, method = 'GET', data) {
     const d = await r.json();
     if (r.status === 401 && url !== 'login') {
         authenticated = false;
+        authEpoch++; revision = ''; streamLive = false;
         csrfToken = '';
         stream?.abort();
         login();
@@ -62,7 +71,7 @@ function toast(msg) {
 }
 
 function login() {
-    $('#app').innerHTML = '<div class="login"><div class="eyebrow">Restaurant workspace · V4.8.1</div><h1>ASIAN BISTRO</h1><div class="field"><label>Admin password</label><input id="pass" type="password" autocomplete="current-password"></div><div class="field" id="totpWrap" hidden><label>Authenticator code (6 digits)</label><input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"></div><button class="primary full" id="signin">Sign in</button><p id="err" class="muted"></p></div>';
+    $('#app').innerHTML = '<div class="login"><div class="eyebrow">Restaurant workspace · V4.9</div><h1>ASIAN BISTRO</h1><div class="field"><label>Admin password</label><input id="pass" type="password" autocomplete="current-password"></div><div class="field" id="totpWrap" hidden><label>Authenticator code (6 digits)</label><input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"></div><button class="primary full" id="signin">Sign in</button><p id="err" class="muted"></p></div>';
     const submitLogin = async () => {
         try {
             const payload = { password: $('#pass').value };
@@ -89,7 +98,7 @@ function login() {
 const tabs = ['Orders', 'Menu', 'Tables & billing', 'Join requests', 'Payments', 'Bills', 'Payment settings', 'Notifications', 'Settings', 'Table QR codes'];
 
 function shell() {
-    $('#app').innerHTML = `<div class="admin-shell"><aside class="sidebar"><div class="side-brand"><div class="brand-emblem">AB</div><div>${esc(state.restaurant.name)}<br><small>Management suite · V4.8.1</small></div></div><div class="nav-label">WORKSPACE</div><nav class="side-nav">${tabs.map(k => `<button data-tab="${esc(k)}">${esc(k)}</button>`).join('')}</nav><div class="sidebar-bottom"><a href="/" target="_blank" rel="noopener">Customer menu ↗</a><button id="logout">Sign out</button></div></aside><main class="admin-main"><div class="workspace-top"><div><small>Restaurant management</small><br><strong id="workspaceDate">${dayLabel(dayKey(Date.now()))}</strong></div><span class="connection" id="connection">Connected</span></div><div id="content"></div></main></div>`;
+    $('#app').innerHTML = `<div class="admin-shell"><aside class="sidebar"><div class="side-brand"><div class="brand-emblem">AB</div><div>${esc(state.restaurant.name)}<br><small>Management suite · V4.9</small></div></div><div class="nav-label">WORKSPACE</div><nav class="side-nav">${tabs.map(k => `<button data-tab="${esc(k)}">${esc(k)}</button>`).join('')}</nav><div class="sidebar-bottom"><a href="/" target="_blank" rel="noopener">Customer menu ↗</a><button id="logout">Sign out</button></div></aside><main class="admin-main"><div class="workspace-top"><div><small>Restaurant management</small><br><strong id="workspaceDate">${dayLabel(dayKey(Date.now()))}</strong></div><span class="connection" id="connection">Connected</span></div><div id="content"></div></main></div>`;
     document.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => { tab = b.dataset.tab; render(); }; });
     $('#logout').onclick = async () => {
         try {
@@ -98,6 +107,7 @@ function shell() {
             await sub?.unsubscribe();
         } catch {}
         authenticated = false;
+        authEpoch++; revision = ''; streamLive = false;
         csrfToken = '';
         stream?.abort();
         login();
@@ -130,11 +140,39 @@ function render() {
     }[tab])();
 }
 
-async function update() {
-    if (!authenticated || refreshing) return;
+async function readDelta() {
+    const epoch = authEpoch;
+    const d = await api('state?delta=1' + (revision ? '&since=' + encodeURIComponent(revision) : ''));
+    if (epoch !== authEpoch || !authenticated) throw Error('Session changed');
+    let next;
+    if (d.full) next = d.full;
+    else {
+        if (!state || !revision) throw Error('Missing initial snapshot');
+        next = { ...state, ...d.changes };
+        for (const [key, patch] of Object.entries(d.rows || {})) {
+            const byId = new Map(next[key].map(v => [v.id, v]));
+            for (const id of patch.remove) byId.delete(id);
+            for (const row of patch.upsert) byId.set(row.id, row);
+            next[key] = patch.order ? patch.order.map(id => byId.get(id)) : [...byId.values()];
+            if (next[key].some(v => !v)) { revision = ''; throw Error('State resync required'); }
+        }
+    }
+    next.csrfToken = d.csrfToken;
+    revision = d.revision;
+    return next;
+}
+function update(force = false) {
+    if (!authenticated || initializing) return Promise.resolve();
+    if (refreshing) { if (force) refreshPending = true; return updateTask; }
     refreshing = true;
+    updateTask = (async () => {
+        do { refreshPending = false; await updateOnce(); } while (refreshPending && authenticated);
+    })().finally(() => { refreshing = false; updateTask = null; });
+    return updateTask;
+}
+async function updateOnce() {
     try {
-        const next = await api('state');
+        const next = await readDelta();
         if (next.csrfToken) csrfToken = next.csrfToken;
         const oldRequests = new Set((state?.joinRequests || []).map(j => j.id));
         const freshRequests = (next.joinRequests || []).filter(j => !oldRequests.has(j.id));
@@ -164,14 +202,16 @@ async function update() {
             }
         }
     } catch {
+        revision = ''; // On an incomplete update, request a fresh snapshot.
         $('#connection')?.classList.add('offline');
-    } finally {
-        refreshing = false;
     }
 }
 
 async function init() {
-    state = await api('state');
+    initializing = true;
+    revision = ''; authEpoch++; authenticated = true;
+    try { state = await readDelta(); } catch (err) { authenticated = false; throw err; }
+    finally { initializing = false; }
     csrfToken = state.csrfToken || csrfToken;
     authenticated = true;
     known = new Set(state.orders.map(o => o.id));
@@ -182,16 +222,20 @@ async function init() {
 
 async function events() {
     stream?.abort();
+    streamLive = false;
     const ctl = stream = new AbortController();
     try {
         const r = await fetch('/api/admin/events', { credentials: 'same-origin', signal: ctl.signal });
         if (!r.ok) return;
+        streamLive = true; streamSeen = Date.now();
+        update(true);
         const reader = r.body.getReader();
         const dec = new TextDecoder();
         let buf = '';
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            streamSeen = Date.now();
             buf += dec.decode(value, { stream: true });
             let at;
             while ((at = buf.indexOf('\n\n')) >= 0) {
@@ -200,17 +244,27 @@ async function events() {
                 if (line.startsWith('data: ')) {
                     const event = JSON.parse(line.slice(6));
                     if (event.type === 'payment') toast(event.msg);
-                    update();
+                    update(true);
                 }
             }
         }
     } catch {}
     finally {
-        if (!ctl.signal.aborted && authenticated) setTimeout(events, 3000);
+        if (stream === ctl) { streamLive = false; nextAdminPoll = 0; }
+        if (!ctl.signal.aborted && authenticated) setTimeout(() => { if (authenticated && stream === ctl) events(); }, 5000);
     }
 }
 
-setInterval(update, 5000);
+setInterval(() => {
+    if (!authenticated || initializing) return;
+    const live = streamLive && Date.now() - streamSeen < 45000;
+    if (streamLive && !live) events();
+    if (Date.now() < nextAdminPoll) return;
+    nextAdminPoll = Date.now() + (document.hidden ? 60000 : live ? 30000 : 5000);
+    update();
+}, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { nextAdminPoll = 0; update(true); } });
+window.addEventListener('online', () => { nextAdminPoll = 0; update(true); });
 setInterval(() => {
     if (state && authenticated && refreshDay() && ['Orders', 'Bills'].includes(tab)) render();
 }, 1000);
@@ -348,7 +402,7 @@ function tickets() {
 async function mutate(url, method, data) {
     try {
         await api(url, method, data);
-        state = await api('state');
+        await update(true);
         if (state.csrfToken) csrfToken = state.csrfToken;
         render();
         toast('Saved successfully');
@@ -385,11 +439,12 @@ function dishRows() {
 
 function safePreviewUrl(v) {
     if (!v) return '/icon.svg';
-    if (v.startsWith('/api/photo/') || v.startsWith('https://') || v.startsWith('data:image/jpeg;base64,')) return v;
+    if (v.startsWith('/api/photo/') || v.startsWith('https://') || (v.startsWith('data:image/jpeg;base64,') || v.startsWith('data:image/webp;base64,'))) return v;
     return '/icon.svg';
 }
 
 function editDish(i, isNew = false) {
+    i = { ...i }; // Never edit the authoritative cached snapshot in place.
     $('#content').innerHTML = heading(isNew ? 'Add dish' : 'Edit dish')
         + `<section class="panel"><div class="field"><label>Dish name</label><input id="dn" value="${esc(i.name)}"></div><div class="field"><label>Category</label><input id="dc" value="${esc(i.category)}"></div><div class="field"><label>Price (₹)</label><input type="number" id="dp" min="0" step="0.01" value="${esc(i.price)}"></div><div class="field"><label><input type="checkbox" id="da" ${i.available ? 'checked' : ''}> Available</label></div><div class="field"><label>Photo URL (HTTPS) or upload a photo</label><input id="di" value="${i.image.startsWith('data:') ? '' : esc(i.image)}"><input type="file" id="df" accept="image/jpeg,image/png,image/webp"><img id="preview" class="edit-preview" src="${esc(safePreviewUrl(i.image))}" data-fallback="icon"><button class="add" id="removePhoto">Remove photo</button></div><button class="primary" id="saveDish">Save dish</button> <button class="add" id="cancel">Cancel</button> ${isNew ? '' : '<button class="add" id="delete">Delete dish</button>'}</section>`;
     $('#di').oninput = () => {
@@ -402,12 +457,14 @@ function editDish(i, isNew = false) {
         if (!f) return;
         try {
             const bitmap = await createImageBitmap(f);
-            const scale = Math.min(1, 700 / Math.max(bitmap.width, bitmap.height));
+            const scale = Math.min(1, 600 / Math.max(bitmap.width, bitmap.height));
             const c = document.createElement('canvas');
             c.width = Math.max(1, Math.round(bitmap.width * scale));
             c.height = Math.max(1, Math.round(bitmap.height * scale));
             c.getContext('2d').drawImage(bitmap, 0, 0, c.width, c.height);
-            i.image = c.toDataURL('image/jpeg', .78);
+            bitmap.close?.();
+            i.image = c.toDataURL('image/webp', .76);
+            if (!i.image.startsWith('data:image/webp;base64,')) i.image = c.toDataURL('image/jpeg', .76);
             i.demo = false;
             $('#di').value = '';
             $('#preview').src = i.image;
@@ -869,7 +926,7 @@ function workbookForDay(d) {
 
 async function downloadDay(d) {
     try {
-        const next = await api('state');
+        const next = await api('report-day?date=' + encodeURIComponent(d));
         const previous = state;
         let blob;
         try {
