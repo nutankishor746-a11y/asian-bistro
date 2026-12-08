@@ -14,18 +14,20 @@ try {
     localStorage.removeItem('ab44-join-' + table);
 } catch {}
 
-let pendingJoin = null;
-try {
-    pendingJoin = JSON.parse(sessionStorage.getItem(joinMetaKey) || 'null');
-} catch {}
+try { sessionStorage.removeItem(joinMetaKey); } catch {}
 
 let hasSession = false;
+let pinGrant = false;
 let csrfToken = '';
 let menu = [];
 let cart = [];
 let active = 'All';
 let bill = null;
 let drawer = '';
+let detailId = '';
+let detailQty = 1;
+let orderConfirmed = false;
+let returnFocus = null;
 let busy = false;
 let requestId = '';
 let snapshot = '';
@@ -34,7 +36,6 @@ let gstInclusive = false;
 let sessionEpoch = 0;
 let refreshing = false;
 let nextBillAt = 0;
-let nextJoinAt = 0;
 let billTag = '';
 let taggedBill = null;
 let refreshAgain = false;
@@ -78,19 +79,14 @@ function notice(t) {
     notice.timer = setTimeout(() => { e.hidden = true; }, 8000);
 }
 
-function clearJoin() {
-    pendingJoin = null;
-    try { sessionStorage.removeItem(joinMetaKey); } catch {}
-}
-
 function resetSession() {
-    clearJoin();
     clearTimeout(notice.timer);
     $('#notice').hidden = true;
     $('#notice').textContent = '';
     sessionEpoch++;
-    billTag = ''; taggedBill = null; nextBillAt = 0; nextJoinAt = 0;
+    billTag = ''; taggedBill = null; nextBillAt = 0;
     hasSession = false;
+    pinGrant = false;
     csrfToken = '';
     bill = null;
     cart = [];
@@ -98,18 +94,19 @@ function resetSession() {
     drawer = '';
     try { sessionStorage.removeItem(activeFlagKey); } catch {}
     $('#drawer').classList.remove('open');
+    document.body.classList.remove('ab-drawer-open');
+    orderConfirmed = false;
     $('#drawerBody').innerHTML = '';
     joinView();
     render();
 }
 
 function applySession(d) {
-    clearJoin();
     clearTimeout(notice.timer);
     $('#notice').hidden = true;
     $('#notice').textContent = '';
     sessionEpoch++;
-    billTag = ''; taggedBill = null; nextBillAt = 0; nextJoinAt = 0;
+    billTag = ''; taggedBill = null; nextBillAt = 0;
     hasSession = true;
     csrfToken = d.csrfToken || csrfToken;
     bill = d.bill;
@@ -118,6 +115,8 @@ function applySession(d) {
     drawer = '';
     try { sessionStorage.setItem(activeFlagKey, '1'); } catch {}
     $('#drawer').classList.remove('open');
+    document.body.classList.remove('ab-drawer-open');
+    orderConfirmed = false;
     $('#drawerBody').innerHTML = '';
     joinView();
     render();
@@ -156,10 +155,11 @@ function acceptBill(v, live = false) {
 function joinView() {
     const e = $('#joinBox');
     if (bill) {
-        e.innerHTML = `<div class="join-row"><div><b>${esc('Dining session ' + bill.status.toLowerCase())}</b><div class="muted">Current bill: ${money(bill.total)}</div></div><button class="add" id="leave">Leave device session</button></div>`;
+        e.classList.add('ab-joined');
+        e.innerHTML = `<div class="join-row"><div class="ab-join-copy"><b><span class="ab-status-dot" aria-hidden="true">✓</span> ${esc(bill.status === 'Open' ? 'Table access verified' : 'Dining session ' + bill.status.toLowerCase())}</b><div class="muted">Current bill: ${money(bill.total)}</div></div><button class="add ab-leave" id="leave">Leave device session</button></div>`;
         $('#leave').onclick = async () => {
             if (busy) return;
-            if (!confirm('Leave this device session? Staff approval will be required to join again.')) return;
+            if (!confirm('Leave this device session? Location verification will be required to join again.')) return;
             busy = true;
             try {
                 await api('/api/session/leave', 'POST', { table });
@@ -171,75 +171,42 @@ function joinView() {
         };
         return;
     }
-    if (pendingJoin) {
-        e.innerHTML = '<b>Waiting for staff approval</b><p class="muted">Your request has been sent. You can browse the menu while waiting.</p><button class="add" id="cancelJoin">Cancel request</button>';
-        $('#cancelJoin').onclick = async () => {
-            if (busy) return;
-            busy = true;
-            sessionEpoch++;
-            try {
-                await api('/api/join/cancel', 'POST', { table });
-                clearJoin();
-                joinView();
-            } catch (err) {
-                notice(err.message);
-                if (err.status === 410) {
-                    clearJoin();
-                    joinView();
-                }
-            } finally {
-                busy = false;
-            }
-        };
-        return;
-    }
-    e.innerHTML = `<b>${table === 'Takeaway' ? 'Start a takeaway order' : 'Join your table'}</b><p class="muted">${table === 'Takeaway' ? 'Browse and order directly.' : 'Request one-time staff approval to order. No dining code needed.'}</p><button class="primary" id="join">${table === 'Takeaway' ? 'Start order' : 'Request to join'}</button>`;
-    $('#join').onclick = requestJoin;
+    e.classList.remove('ab-joined');
+    e.innerHTML = `<div class="ab-verify-head"><span class="ab-location-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></span><div><b>Verify your location</b><p class="muted">Ordering is available only at the restaurant. Location is checked before ordering; guest coordinates are not saved.</p></div></div><div class="ab-join-actions"><button class="primary" id="join">Verify location &amp; start ordering</button><button class="add ab-secondary" id="joinPin">Use staff PIN</button></div><p class="ab-inline-status" id="joinStatus" role="status" hidden></p>`;
+    $('#join').onclick = () => requestJoin(false);
+    $('#joinPin').onclick = () => requestJoin(true);
 }
 
-async function requestJoin() {
-    if (busy || hasSession || pendingJoin) return;
-    busy = true;
-    sessionEpoch++;
-    const btn = $('#join');
-    if (btn) btn.disabled = true;
+function currentLocation() {
+    return new Promise((resolve,reject)=>{
+        if (!window.isSecureContext || !navigator.geolocation) return reject(Error('Location requires a trusted HTTPS connection. Ask staff for help.'));
+        navigator.geolocation.getCurrentPosition(p=>resolve({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}),e=>reject(Error('Location unavailable: '+e.message)),{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+    });
+}
+function staffPin() {
+    const pin=prompt('Enter the one-time six-digit PIN from restaurant staff.');
+    if (!pin || !/^\d{6}$/.test(pin.trim())) throw Error('Enter a valid six-digit staff PIN.');
+    return pin.trim();
+}
+async function requestJoin(usePin) {
+    if (busy || hasSession) return;
+    busy=true; sessionEpoch++;
+    const btn=$('#join'), pinBtn=$('#joinPin'), status=$('#joinStatus');
+    if(btn) { btn.disabled=true; btn.textContent=usePin?'Verifying access…':'Verifying location…'; }
+    if(pinBtn) pinBtn.disabled=true;
+    if(status) { status.hidden=false; status.classList.remove('ab-error'); status.textContent=usePin?'Enter your staff access code.':'Allow precise location access when asked by your browser.'; }
     try {
-        if (table === 'Takeaway') {
-            applySession(await api('/api/join', 'POST', { table }));
-            return;
-        }
-        pendingJoin = await api('/api/join/request', 'POST', { table });
-        try { sessionStorage.setItem(joinMetaKey, JSON.stringify(pendingJoin)); } catch {}
-        joinView();
-    } catch (err) {
-        notice(err.message);
+        const proof=usePin?{pin:staffPin()}:{location:await currentLocation()};
+        applySession(await api('/api/join','POST',{table,...proof}));
+        pinGrant=usePin;
+        // The verified access bar is the confirmation; avoid duplicating it in a toast.
+    } catch(err) {
+        if(status) { status.hidden=false; status.classList.add('ab-error'); status.textContent=err.message; }
+        else notice(err.message);
     } finally {
-        busy = false;
-        if (btn) btn.disabled = false;
-    }
-}
-
-async function pollJoin() {
-    if (!pendingJoin || busy || hasSession) return;
-    const j = pendingJoin;
-    const epoch = sessionEpoch;
-    try {
-        const d = await api('/api/join/status', 'POST', { table });
-        if (epoch !== sessionEpoch || pendingJoin !== j || busy) return;
-        if (d.status === 'Approved') {
-            applySession(d);
-            notice('Table approved. You can now order!');
-        } else if (d.status !== 'Pending') {
-            clearJoin();
-            joinView();
-            notice(d.status === 'Rejected' ? 'Request declined. Please ask staff.' : 'Request expired. Request to join again.');
-        }
-    } catch (err) {
-        if (epoch === sessionEpoch && pendingJoin === j && err.status === 410) {
-            clearJoin();
-            joinView();
-            if (!j.recovered) notice(err.message);
-        }
+        busy=false;
+        if(btn) { btn.disabled=false; btn.textContent='Verify location & start ordering'; }
+        if(pinBtn) pinBtn.disabled=false;
     }
 }
 
@@ -252,16 +219,19 @@ function image(d) {
 function render() {
     const cats = ['All', ...new Set(menu.map(d => d.category))];
     if (!cats.includes(active)) active = 'All';
+    const filterScroll = $('#filters').scrollLeft;
     $('#filters').innerHTML = cats.map(c => `<button class="filter ${c === active ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+    $('#filters').scrollLeft = filterScroll;
     document.querySelectorAll('[data-cat]').forEach(b => { b.onclick = () => { active = b.dataset.cat; render(); }; });
     const q = $('#search').value.toLowerCase();
     const ds = menu.filter(d => (active === 'All' || d.category === active) && d.name.toLowerCase().includes(q));
     $('#menuGrid').innerHTML = ds.map(d => {
         const n = cart.find(x => x.id === d.id)?.qty || 0;
         const safeId = esc(d.id);
-        return `<article class="dish dish-v4"><div class="dish-info"><span class="category-tag">${esc(d.category)}</span><h3>${esc(d.name)}</h3><span class="price">${money(d.price)}</span>${d.demo ? '<small class="demo-label">Sample photo</small>' : ''}</div><div class="dish-media">${image(d)}${!d.available ? '<span class="sold-out">Out of stock</span>' : n ? `<div class="stepper"><button data-id="${safeId}" data-d="-1">−</button><span>${n}</span><button data-id="${safeId}" data-d="1">+</button></div>` : `<button class="add" data-id="${safeId}" data-d="1">ADD +</button>`}</div></article>`;
+        return `<article class="dish dish-v4"><div class="dish-info"><span class="category-tag">${esc(d.category)}</span><h3><button type="button" class="ab-dish-title" data-detail="${safeId}">${esc(d.name)}</button></h3><span class="price">${money(d.price)}</span>${d.demo ? '<small class="demo-label">Sample photo</small>' : ''}</div><div class="dish-media">${image(d)}${!d.available ? '<span class="sold-out">Out of stock</span>' : n ? `<div class="stepper"><button aria-label="Remove one ${esc(d.name)}" data-id="${safeId}" data-d="-1">−</button><span>${n}</span><button aria-label="Add one ${esc(d.name)}" data-id="${safeId}" data-d="1">+</button></div>` : `<button class="add" aria-label="Add ${esc(d.name)}" data-id="${safeId}" data-d="1">ADD +</button>`}</div></article>`;
     }).join('') || '<div class="empty">No matching dishes.</div>';
     document.querySelectorAll('[data-d]').forEach(b => { b.onclick = () => change(b.dataset.id, +b.dataset.d); });
+    document.querySelectorAll('[data-detail]').forEach(b=>{ b.onclick=()=>{ detailId=b.dataset.detail; detailQty=1; show('detail'); }; });
     $('#cartCount').textContent = cart.reduce((a, i) => a + i.qty, 0);
     $('#cartTotal').textContent = money(cart.reduce((a, i) => a + i.qty * i.price, 0));
     $('#sticky').hidden = !cart.length;
@@ -270,7 +240,7 @@ function render() {
 function change(id, d) {
     if (busy) return;
     if (!bill || bill.status !== 'Open') {
-        notice('Join an open dining session first.');
+        notice('Verify your location to start ordering.');
         $('#joinBox').scrollIntoView({ behavior: 'smooth' });
         return;
     }
@@ -286,7 +256,7 @@ function change(id, d) {
 }
 
 async function refresh(force = false) {
-    if (force) { nextMenuAt = 0; nextBillAt = 0; nextJoinAt = 0; }
+    if (force) { nextMenuAt = 0; nextBillAt = 0; }
     if (refreshing) { if (force) refreshAgain = true; return; }
     refreshing = true;
     try {
@@ -311,12 +281,9 @@ async function refresh(force = false) {
                 if (drawer === 'cart') cartView();
             }
             render();
+            if(drawer==='detail') detailView();
         }
         } catch (err) { if (err.status === 429) nextMenuAt = Date.now() + Math.max(15000, (err.retryAfter || 30)*1000); if (!menu.length) notice(err.message); }
-        }
-        if (pendingJoin && !hasSession && !busy && Date.now() >= nextJoinAt) {
-            nextJoinAt = Date.now() + (document.hidden ? 15000 : 3000);
-            await pollJoin();
         }
         if (hasSession && !busy && Date.now() >= nextBillAt) {
             nextBillAt = Date.now() + (document.hidden ? 30000 : (drawer === 'bill' || bill?.status === 'Billing' ? 3000 : 15000));
@@ -344,21 +311,53 @@ async function refresh(force = false) {
 }
 
 function show(which) {
+    if (!drawer) returnFocus=document.activeElement;
     drawer = which;
     $('#drawer').classList.add('open');
-    $('#drawerTitle').textContent = which === 'cart' ? 'Your order' : 'Your table bill';
-    which === 'cart' ? cartView() : billView();
+    document.body.classList.add('ab-drawer-open');
+    $('#drawerTitle').textContent = which === 'cart' ? 'Your order' : which === 'detail' ? 'Dish details' : 'Your table bill';
+    if(which==='cart') cartView(); else if(which==='detail') detailView(); else billView();
+    $('.cart').scrollTop=0;
+    $('#close').focus({preventScroll:true});
     if (which === 'bill') refresh(true).catch(() => {});
 }
 
+function closeDrawer() {
+    if(busy) return;
+    $('#drawer').classList.remove('open');
+    document.body.classList.remove('ab-drawer-open');
+    drawer=''; orderConfirmed=false;
+    if(returnFocus?.isConnected) returnFocus.focus({preventScroll:true});
+    else $('#openBill').focus({preventScroll:true});
+    returnFocus=null;
+}
+function detailView() {
+    const e=$('#drawerBody'), item=menu.find(d=>d.id===detailId);
+    if(!item) { e.innerHTML='<p class="muted">This dish is no longer available.</p>'; return; }
+    const already=cart.find(x=>x.id===item.id)?.qty || 0;
+    const limit=Math.max(0,30-already);
+    detailQty=Math.min(Math.max(1,detailQty),Math.max(1,limit));
+    e.innerHTML=`<div class="ab-detail">${image(item)}<span class="category-tag">${esc(item.category)}</span><h3>${esc(item.name)}</h3><div class="price">${money(item.price)}</div>${item.demo?'<p class="muted">Sample photo</p>':''}${item.description?`<p>${esc(item.description)}</p>`:''}<div class="ab-detail-qty"><b>Quantity</b><div class="stepper"><button id="detailMinus" aria-label="Decrease quantity" ${detailQty<=1?'disabled':''}>−</button><span>${detailQty}</span><button id="detailPlus" aria-label="Increase quantity" ${detailQty>=limit?'disabled':''}>+</button></div></div><button class="primary full" id="detailAdd" ${!item.available||!limit?'disabled':''}>${!item.available?'Out of stock':!limit?'Maximum quantity reached':bill?.status==='Open'?'Add to order · '+money(item.price*detailQty):'Verify location to order'}</button></div>`;
+    $('#detailMinus').onclick=()=>{ detailQty--; detailView(); };
+    $('#detailPlus').onclick=()=>{ detailQty++; detailView(); };
+    $('#detailAdd').onclick=()=>{
+        if(busy) return;
+        if(bill?.status!=='Open') { closeDrawer(); notice('Verify your location to start ordering.'); $('#joinBox').scrollIntoView({behavior:'smooth'}); return; }
+        const live=menu.find(d=>d.id===detailId);
+        if(!live?.available || live.price!==item.price) { detailView(); return; }
+        const existing=cart.find(x=>x.id===detailId);
+        if(existing) existing.qty=Math.min(30,existing.qty+detailQty); else cart.push({...live,qty:detailQty});
+        requestId=''; render(); closeDrawer();
+    };
+}
 function cartView() {
     const e = $('#drawerBody');
     const oldName = $('#name')?.value || '';
     const oldNotes = $('#notes')?.value || '';
-    e.innerHTML = cart.map(i => `<div class="cart-line"><div><b>${esc(i.name)}</b><div class="muted">${money(i.price)} each</div></div><div class="qty"><button data-c="${esc(i.id)}" data-delta="-1">−</button>${Number(i.qty)}<button data-c="${esc(i.id)}" data-delta="1">+</button></div></div>`).join('')
-        + `<div class="cart-total">Total <span>${money(cart.reduce((a, i) => a + i.qty * i.price, 0))}</span></div><div class="field"><label>Name (optional)</label><input id="name" value="${esc(oldName)}"></div><div class="field"><label>Special instructions</label><textarea id="notes">${esc(oldNotes)}</textarea></div><button class="primary full" id="place" ${busy || !cart.length ? 'disabled' : ''}>Place order</button><p class="muted">Payment after all dishes are served.</p>`;
+    e.innerHTML = cart.map(i => `<div class="cart-line"><div class="ab-cart-item"><b>${esc(i.name)}</b><div class="muted">${money(i.price)} each</div><strong class="ab-line-price">${money(i.price*i.qty)}</strong></div><div class="qty"><button aria-label="Remove one ${esc(i.name)}" data-c="${esc(i.id)}" data-delta="-1">−</button><span>${Number(i.qty)}</span><button aria-label="Add one ${esc(i.name)}" data-c="${esc(i.id)}" data-delta="1">+</button></div></div>`).join('')
+        + `<div class="cart-total">Total <span>${money(cart.reduce((a, i) => a + i.qty * i.price, 0))}</span></div><div class="field"><label for="name">Name (optional)</label><input id="name" autocomplete="given-name" value="${esc(oldName)}"></div><div class="field"><label for="notes">Special instructions</label><textarea id="notes" rows="2">${esc(oldNotes)}</textarea></div><div class="ab-checkout-actions"><button class="primary full" id="place" ${busy || !cart.length ? 'disabled' : ''}>Place order</button><button class="add full ab-secondary" id="placePin" ${busy || !cart.length ? 'disabled' : ''}>Use staff PIN</button><p class="ab-inline-status" id="orderStatus" role="status" hidden></p><p class="muted">Location is checked before ordering. Payment after all dishes are served.</p></div>`;
     e.querySelectorAll('[data-c]').forEach(b => { b.onclick = () => change(b.dataset.c, +b.dataset.delta); });
-    $('#place').onclick = async () => {
+    const submitOrder = async (usePin) => {
         if (busy) return;
         busy = true;
         sessionEpoch++;
@@ -366,29 +365,43 @@ function cartView() {
         const notes = $('#notes').value;
         requestId ||= (globalThis.crypto?.randomUUID?.() || (Date.now() + '-' + Math.random().toString(36).slice(2, 10)));
         $('#place').disabled = true;
+        $('#placePin').disabled = true;
+        $('#place').textContent = usePin?'Submitting order…':'Verifying & placing order…';
+        $('#orderStatus').hidden=false;
+        $('#orderStatus').textContent='Please keep this screen open.';
         try {
+            const proof = usePin ? {pin:staffPin()} : pinGrant ? {} : {location:await currentLocation()};
             await api('/api/orders', 'POST', {
-                table,
+                table, ...proof,
                 requestId,
                 customer: name,
                 notes,
                 items: cart.map(({ id, price, qty }) => ({ id, price, qty }))
             });
+            pinGrant = false;
             cart = [];
             requestId = '';
             if (acceptBill(await api('/api/bill?table=' + encodeURIComponent(table)), true)) {
                 joinView();
                 render();
+                orderConfirmed=true;
                 show('bill');
                 notice('Order sent to kitchen!');
             }
         } catch (err) {
-            alert(err.message);
+            if (err.status === 403) pinGrant = false;
+            busy=false;
+            if(drawer==='cart') {
+                cartView();
+                const status=$('#orderStatus'); status.hidden=false; status.classList.add('ab-error'); status.textContent=err.message;
+            } else notice(err.message);
         } finally {
             busy = false;
-            if (drawer === 'cart') cartView();
+            if (drawer === 'cart' && $('#place').disabled && cart.length) cartView();
         }
     };
+    $('#place').onclick=()=>submitOrder(false);
+    $('#placePin').onclick=()=>submitOrder(true);
 }
 
 // App-specific UPI links: keep the original payee, amount and bill reference.
@@ -412,6 +425,14 @@ function upiAppLinks(upi, ua = navigator.userAgent) {
         + '<p class="muted">Choose an app installed on your phone. If it does not open, use another app, scan the QR from another device, or manually enter the UPI ID and exact amount in your UPI app.</p>';
 }
 
+function orderProgress(status) {
+    const levels=['New','Accepted','Preparing','Ready','Completed'];
+    const labels=['Order placed','Accepted','Preparing','Ready to serve','Completed'];
+    if(status==='Cancelled') return '<div class="ab-order-cancelled">Cancelled</div>';
+    const at=levels.indexOf(status);
+    if(at<0) return '';
+    return `<ol class="ab-order-progress" aria-label="Order progress">${labels.map((label,i)=>`<li class="${i<at?'done':i===at?'current':'waiting'}" ${i===at?'aria-current="step"':''}><span aria-hidden="true">${i<at?'✓':i===at?'●':'○'}</span>${label}</li>`).join('')}</ol>`;
+}
 function billView() {
     const e = $('#drawerBody');
     if (!bill) {
@@ -419,8 +440,8 @@ function billView() {
         return;
     }
     const p = bill.payment;
-    e.innerHTML = `<p class="muted">${esc($('#tableLabel').textContent)} · ${esc(bill.status)}</p>`
-        + bill.orders.map(o => `<div class="bill-order"><b>${esc(o.id)}</b> <span class="muted">${esc(o.status)}</span>${o.items.map(i => `<div class="cart-line"><span>${Number(i.qty)} × ${esc(i.name)}</span><b>${money(i.price * i.qty)}</b></div>`).join('')}<b>${money(o.total)}</b></div>`).join('')
+    e.innerHTML = (orderConfirmed?'<div class="ab-order-confirm" role="status"><span aria-hidden="true">✓</span><div><b>Order placed!</b><p>Your order has been sent to the kitchen.</p></div></div>':'') + `<p class="muted ab-bill-meta">${esc($('#tableLabel').textContent)} · ${esc(bill.status)}</p>`
+        + bill.orders.map(o => `<div class="bill-order"><div class="ab-order-heading"><b>${esc(o.id)}</b> <span class="muted ab-order-state">${esc(o.status)}</span></div>${orderProgress(o.status)}${o.items.map(i => `<div class="cart-line"><span>${Number(i.qty)} × ${esc(i.name)}</span><b>${money(i.price * i.qty)}</b></div>`).join('')}<b>${money(o.total)}</b></div>`).join('')
         + `<div class="cart-total">Total <span>${money(bill.total)}</span></div>` + ((p?.gst || (bill.status === 'Open' && bill.settings.gstInclusive)) ? '<p class="muted">Prices include GST. Ask staff for a business/GSTIN invoice before paying.</p>' : '');
     if (bill.status === 'Open') {
         if (p?.status === 'Rejected') {
@@ -583,7 +604,8 @@ function receipt(p) {
 $('#search').oninput = render;
 $('#openCart').onclick = () => show('cart');
 $('#openBill').onclick = () => show('bill');
-$('#close').onclick = () => { $('#drawer').classList.remove('open'); drawer = ''; };
+$('#close').onclick = closeDrawer;
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && drawer) closeDrawer(); });
 $('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#close').click(); };
 
 (async () => {
@@ -594,13 +616,8 @@ $('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#close').click();
             acceptBill(await api('/api/bill?table=' + encodeURIComponent(table)));
         } catch (err) {
             if ([401, 410].includes(err.status)) {
-                if (pendingJoin && err.status === 401) {
-                    // A pending approval has no guest cookie yet. Keep its metadata.
-                    hasSession = false; csrfToken = ''; bill = null;
-                } else {
-                    resetSession();
-                    if (hadSessionFlag) notice(err.message);
-                }
+                resetSession();
+                if (hadSessionFlag) notice(err.message);
             } else {
                 notice('Unable to load saved session. Refresh to retry.');
             }
@@ -608,12 +625,6 @@ $('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#close').click();
         joinView();
     } finally {
         busy = false;
-    }
-    if (!hasSession && !pendingJoin && table !== 'Takeaway') {
-        // Recover a pending approval after browser/tab reopen from its HttpOnly cookie.
-        pendingJoin = { recovered: true };
-        await pollJoin();
-        joinView();
     }
     await refresh();
 })().catch(err => notice(err.message));

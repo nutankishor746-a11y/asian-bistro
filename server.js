@@ -43,6 +43,7 @@ const {
 const { openDatabase } = require('./lib/db');
 const { snapshot } = require('./lib/backup');
 const { issueInvoice } = require('./lib/gst');
+const geo = require('./lib/geofence');
 
 const config = loadConfig(__dirname);
 const db = openDatabase(config.dataDir);
@@ -55,7 +56,6 @@ const limiter = new RateLimiter();
 const usedTotpSteps = new Map();
 const sseClients = new Set();
 
-const JOIN_TTL_MS = 5 * 60 * 1000;
 const MAX_SSE_CLIENTS = 25;
 const MAX_ORDERS_PER_SESSION = 50;
 const MAX_OPEN_TAKEAWAYS = 100;
@@ -169,7 +169,7 @@ function send(req, res, status, payload, opts = {}) {
 
 const adminSnapshots = new Map();
 let adminSnapshotBytes = 0;
-const rowDeltaKeys = new Set(['orders', 'payments', 'sessions', 'menu', 'joinRequests']);
+const rowDeltaKeys = new Set(['orders', 'payments', 'sessions', 'menu']);
 function adminSnapshot(data, previous) {
     const json = JSON.stringify(data);
     const revision = sha256(json);
@@ -212,10 +212,6 @@ function tableKey(table) {
 
 function guestCookieName(table) {
     return `ab_guest_${tableKey(table)}`;
-}
-
-function joinCookieName(table) {
-    return `ab_join_${tableKey(table)}`;
 }
 
 function cookieOpts(req, sameSite, maxAge) {
@@ -266,13 +262,13 @@ function emit(type, msg) {
             sseClients.delete(c);
         }
     }
-    if (push && ['order', 'join'].includes(type)) {
+    if (push && type === 'order') {
         const subs = db.readState().subscriptions || [];
         for (const sub of subs) {
             push.sendNotification(
                 sub,
                 JSON.stringify({
-                    title: type === 'join' ? 'Table join request' : 'New restaurant order',
+                    title: 'New restaurant order',
                     body: msg
                 }),
                 { TTL: 120, timeout: 5000 }
@@ -299,22 +295,26 @@ function activeTable(s, table) {
     return s.sessions.find(x => x.table === table && x.status !== 'Closed');
 }
 
-function pending(s, j, nowMs = Date.now()) {
-    return j.status === 'Pending'
-        && j.expiresAt > nowMs
-        && validTable(s, j.table)
-        && ((activeTable(s, j.table)?.id || null) === j.sessionId);
-}
-
 function newTable(s, table, nowMs = Date.now()) {
     const x = { id: randomToken(18), table, status: 'Open', createdAt: nowMs };
     s.sessions.push(x);
-    for (const j of joins(s)) {
-        if (j.table === table && j.status === 'Pending' && j.sessionId === null) {
-            j.sessionId = x.id;
-        }
-    }
     return x;
+}
+
+function verifyPresence(s, table, sessionId, b) {
+    if (b.pin !== undefined) {
+        if (b.location !== undefined) fail('Choose GPS or PIN, not both');
+        geo.consumePin(s, table, sessionId, b.pin, config.sessionSecret);
+        return true;
+    }
+    geo.verifyLocation(s.geofence, b.location);
+    return false;
+}
+function pinLimit(ip, table, b) {
+    if (b.pin !== undefined) {
+        limiter.consume(`geo-pin-table:${table}`, 5, 600000);
+        limiter.consume(`geo-pin-ip:${ip}`, 15, 600000);
+    }
 }
 
 function clearPending(s, x) {
@@ -408,7 +408,7 @@ function authenticateGuest(s, req, table, cookies) {
         }
     }
     if (!sessionObj || !match) {
-        fail('Request staff approval to join your table', 401);
+        fail('Verify your location to join your table', 401);
     }
 
     const nowMs = Date.now();
@@ -420,7 +420,7 @@ function authenticateGuest(s, req, table, cookies) {
             && sessionObj.closedAt
             && (nowMs - sessionObj.closedAt <= config.guestReceiptTtlMs);
         if (hasNewerOnTable || !withinReceiptWindow) {
-            fail('This dining session has ended. Request approval for your new session.', 410, { clearCookie: cName });
+            fail('This dining session has ended. Verify your location for a new session.', 410, { clearCookie: cName });
         }
     } else if (sessionObj.table === 'Takeaway' && (nowMs - sessionObj.createdAt > config.guestSessionTtlMs)) {
         const hasOrders = s.orders.some(o => o.sessionId === sessionObj.id);
@@ -588,14 +588,12 @@ const server = http.createServer(async (req, res) => {
                     restaurant: s.restaurant,
                     menu: s.menu,
                     orders: s.orders,
-                    sessions: s.sessions.map(({ token, tokenHash, csrfToken, code, devices, ...x }) => ({
+                    sessions: s.sessions.map(({ token, tokenHash, csrfToken, code, devices, geoGrant, ...x }) => ({
                         ...x,
                         deviceCount: devices?.length || 0,
                         bill: view(s, x)
                     })),
-                    joinRequests: joins(s)
-                        .filter(j => pending(s, j))
-                        .map(({ id, table, device, createdAt, sessionId }) => ({ id, table, device, createdAt, sessionId })),
+                    geofence: s.geofence || null,
                     payments: s.payments,
                     settings: s.settings,
                     audit: s.audit,
@@ -816,34 +814,28 @@ const server = http.createServer(async (req, res) => {
                 return send(req, res, 201, { id: created.id });
             }
 
-            if (p === '/api/admin/join') {
-                if (m !== 'POST') fail('Method not allowed', 405);
-                assertAllowedKeys(b, ['id', 'action'], 'join decision');
-                const id = requireString(b.id, 'join request id', { min: 1, max: 80, pattern: /^[a-f0-9]{36}$/ });
-                const action = requireString(b.action, 'action', { min: 1, max: 20 });
-                if (!['approve', 'reject'].includes(action)) fail('Invalid action');
-
-                const result = db.updateState(s => {
-                    const j = joins(s).find(x => x.id === id);
-                    if (!j || !pending(s, j)) fail('Request expired or already handled', 409);
-                    if (action === 'reject') {
-                        j.status = 'Rejected';
-                    } else {
-                        const x = activeTable(s, j.table) || newTable(s, j.table);
-                        if ((x.devices?.length || 0) >= 30) fail('Device limit reached', 409);
-                        const deviceId = randomToken(18);
-                        j.sessionId = x.id;
-                        j.deviceId = deviceId;
-                        (x.devices ??= []).push({ id: deviceId, tokenHash: null, csrfToken: null, approvedAt: Date.now() });
-                        j.status = 'Approved';
-                        j.expiresAt = Date.now() + JOIN_TTL_MS;
-                    }
-                    return { status: j.status, table: j.table };
-                });
-                db.logSecurityEvent('INFO', 'ADMIN_JOIN_DECISION', ipHash, { joinId: id, table: result.table, status: result.status });
-                emit('update', `Join request ${result.status}`);
+            if (p === '/api/admin/geofence') {
+                if (m !== 'PUT') fail('Method not allowed', 405);
+                const g = geo.settings(b);
+                db.updateState(s => { s.geofence = g; s.geoPins = {}; });
+                db.logSecurityEvent('INFO', 'ADMIN_GEOFENCE_UPDATE', ipHash, { radius: g.radius });
+                emit('update', 'Location security updated');
                 return send(req, res, 200, { ok: true });
             }
+            if (p === '/api/admin/geofence/pin') {
+                if (m !== 'POST') fail('Method not allowed', 405);
+                assertAllowedKeys(b, ['table'], 'access PIN');
+                const table = requireString(b.table, 'table', { min: 1, max: 10 });
+                const result = db.updateState(s => {
+                    if (table !== 'Takeaway' && !validTable(s, table)) fail('Invalid table');
+                    const x = table === 'Takeaway' ? null : activeTable(s, table);
+                    if (x && x.status !== 'Open') fail('Table is billing', 409);
+                    return geo.issuePin(s, table, x?.id || null, config.sessionSecret);
+                });
+                db.logSecurityEvent('INFO', 'ADMIN_GEO_PIN_ISSUED', ipHash, { table });
+                return send(req, res, 200, result);
+            }
+            if (p === '/api/admin/join') fail('Staff join approval has been retired', 410);
 
             if (p.startsWith('/api/admin/orders/')) {
                 if (m !== 'PATCH') fail('Method not allowed', 405);
@@ -935,173 +927,37 @@ const server = http.createServer(async (req, res) => {
             fail('Not found', 404);
         }
 
-        // Customer Join & Takeaway
+        // Both dine-in and takeaway require physical-location verification.
         if (p === '/api/join') {
             if (m !== 'POST') fail('Method not allowed', 405);
-            limiter.consume(`join:${ip}`, config.rateLimits.joinMax, 600000);
-            assertAllowedKeys(b, ['table'], 'join');
+            limiter.consume(`geo-join:${ip}`, config.rateLimits.networkJoinMax, 600000);
+            assertAllowedKeys(b, ['table', 'location', 'pin'], 'location verification');
             const table = requireString(b.table, 'table', { min: 1, max: 20 });
-            if (table !== 'Takeaway') {
-                fail('Request device approval to join this table', 403);
-            }
-            const nowMs = Date.now();
-            const token = randomToken(18);
-            const tokenHash = sha256(token);
-            const csrfToken = randomToken(18);
+            pinLimit(ip, table, b);
+            const nowMs = Date.now(), token = randomToken(18), tokenHash = sha256(token), csrfToken = randomToken(18);
             const billView = db.updateState(s => {
-                // Expire stale empty Takeaway sessions automatically
-                for (const x of s.sessions) {
-                    if (x.table === 'Takeaway' && x.status === 'Open' && (nowMs - x.createdAt > config.guestSessionTtlMs)) {
-                        if (!s.orders.some(o => o.sessionId === x.id)) {
-                            x.status = 'Closed';
-                            x.closedAt = nowMs;
-                        }
-                    }
+                if (table !== 'Takeaway' && !validTable(s, table)) fail('Invalid table');
+                let x = table === 'Takeaway' ? null : activeTable(s, table);
+                if (x && x.status !== 'Open') fail('Table is billing. Ask staff.',409);
+                const byPin = verifyPresence(s, table, x?.id || null, b);
+                if (table === 'Takeaway') {
+                    for (const t of s.sessions) if (t.table === 'Takeaway' && t.status === 'Open' && nowMs-t.createdAt > config.guestSessionTtlMs && !s.orders.some(o=>o.sessionId===t.id)) { t.status='Closed'; t.closedAt=nowMs; }
+                    if (s.sessions.filter(t=>t.table==='Takeaway'&&t.status!=='Closed').length>=MAX_OPEN_TAKEAWAYS) fail('Too many open takeaway sessions.',429,{retryAfter:60});
+                    x = { id: randomToken(18), table, status:'Open', createdAt:nowMs, tokenHash, csrfToken };
+                    s.sessions.push(x);
+                } else {
+                    x ||= newTable(s, table);
+                    if ((x.devices?.length || 0)>=30) fail('Device limit reached',409);
                 }
-                const openTakeaways = s.sessions.filter(x => x.table === 'Takeaway' && x.status !== 'Closed').length;
-                if (openTakeaways >= MAX_OPEN_TAKEAWAYS) {
-                    fail('Too many open takeaway sessions. Ask staff.', 429, { retryAfter: 60 });
-                }
-                const x = { id: randomToken(18), tokenHash, csrfToken, table: 'Takeaway', status: 'Open', createdAt: nowMs };
-                s.sessions.push(x);
-                return view(s, x);
+                const record = table==='Takeaway' ? x : { id:randomToken(18), tokenHash, csrfToken, approvedAt:nowMs };
+                if (byPin) record.geoGrant={expiresAt:nowMs+geo.PIN_TTL, revision:s.geofence.revision};
+                if (table!=='Takeaway') (x.devices ??= []).push(record);
+                return view(s,x);
             });
-            const setCookie = buildCookie(
-                guestCookieName('Takeaway'),
-                token,
-                cookieOpts(req, 'Lax', Math.floor(config.guestSessionTtlMs / 1000))
-            );
-            return send(req, res, 200, { ok: true, csrfToken, bill: billView }, { cookies: [setCookie] });
+            emit('update','Location verified session');
+            return send(req,res,200,{ok:true,csrfToken,bill:billView},{cookies:[buildCookie(guestCookieName(table),token,cookieOpts(req,'Lax',Math.floor(config.guestSessionTtlMs/1000)))]});
         }
-
-        if (p === '/api/join/request') {
-            if (m !== 'POST') fail('Method not allowed', 405);
-            limiter.consume(`join-req:${ip}`, config.rateLimits.networkJoinMax, 600000);
-            assertAllowedKeys(b, ['table'], 'join request');
-            const table = requireString(b.table, 'table', { min: 1, max: 10 });
-            const existing = cookies[joinCookieName(table)];
-            if (typeof existing === 'string' && /^[a-f0-9]{36}\.[a-f0-9]{36}$/.test(existing)) {
-                const [oldId, oldSecret] = existing.split('.');
-                const state = db.readState();
-                const old = joins(state).find(j => j.id === oldId && j.table === table && j.secretHash && timingSafeEqualStr(j.secretHash, sha256(oldSecret)));
-                if (old && old.expiresAt > Date.now() && (pending(state, old) || old.status === 'Approved')) return send(req, res, 201, { id: old.id, expiresAt: old.expiresAt });
-            }
-            const id = randomToken(18);
-            const secret = randomToken(18);
-            const secretHash = sha256(secret);
-            const nowMs = Date.now();
-            const expiresAt = nowMs + JOIN_TTL_MS;
-
-            db.updateState(s => {
-                if (!validTable(s, table)) fail('Invalid table');
-                const list = joins(s);
-                s.joins = list.filter(j => j.expiresAt > nowMs);
-                if (s.joins.filter(j => j.table === table && pending(s, j, nowMs)).length >= 15) {
-                    fail('Too many pending requests for this table. Ask staff.', 429, { retryAfter: 30 });
-                }
-                s.joins.push({
-                    id,
-                    secretHash,
-                    table,
-                    device: cleanText(req.headers['user-agent'], 180) || 'Unknown browser',
-                    sessionId: activeTable(s, table)?.id || null,
-                    status: 'Pending',
-                    createdAt: nowMs,
-                    expiresAt
-                });
-            });
-            emit('join', `Device approval requested · Table ${table}`);
-            const setJoinCookie = buildCookie(
-                joinCookieName(table),
-                `${id}.${secret}`,
-                cookieOpts(req, 'Lax', Math.floor(JOIN_TTL_MS / 1000))
-            );
-            return send(req, res, 201, { id, expiresAt }, { cookies: [setJoinCookie] });
-        }
-
-        if (p === '/api/join/status' || p === '/api/join/cancel') {
-            if (m !== 'POST') fail('Method not allowed', 405);
-            assertAllowedKeys(b, ['table'], 'join status');
-            const table = requireString(b.table, 'table', { min: 1, max: 10 });
-            const cJoinName = joinCookieName(table);
-            const rawJoinCookie = cookies[cJoinName];
-            if (typeof rawJoinCookie !== 'string') {
-                fail('Join request expired. Try again.', 410, { clearCookie: cJoinName });
-            }
-            const [joinId, joinSecret] = rawJoinCookie.split('.');
-            if (!/^[a-f0-9]{36}$/.test(joinId || '') || !/^[a-f0-9]{36}$/.test(joinSecret || '')) {
-                fail('Join request expired. Try again.', 410, { clearCookie: cJoinName });
-            }
-            const joinSecretHash = sha256(joinSecret);
-            limiter.consume(`join-status:${joinSecretHash}`, config.rateLimits.joinStatusMax, 600000);
-            const isCancel = p.endsWith('/cancel');
-            const nowMs = Date.now();
-            // A pending status poll is read-only, avoiding SQLite WAL writes.
-            if (!isCancel) {
-                const state = db.readState();
-                const j = joins(state).find(x => x.id === joinId && x.table === table && x.secretHash && timingSafeEqualStr(x.secretHash, joinSecretHash));
-                if (j && pending(state, j, nowMs)) return send(req, res, 200, { status: 'Pending' });
-            }
-
-            const out = db.updateState(s => {
-                if (!validTable(s, table)) fail('Invalid table');
-                const j = joins(s).find(x => x.id === joinId && x.table === table && x.secretHash && timingSafeEqualStr(x.secretHash, joinSecretHash));
-                if (!j) {
-                    fail('Join request expired. Try again.', 410, { clearCookie: cJoinName });
-                }
-                if (isCancel) {
-                    if (j.status === 'Pending') j.status = 'Cancelled';
-                    return { status: j.status, clearJoin: true };
-                }
-                if (j.expiresAt <= nowMs) {
-                    return { status: 'Expired', clearJoin: true };
-                }
-                if (j.status === 'Pending') {
-                    const stillPending = pending(s, j, nowMs);
-                    return { status: stillPending ? 'Pending' : 'Expired', clearJoin: !stillPending };
-                }
-                if (j.status === 'Approved') {
-                    const x = activeTable(s, j.table);
-                    const device = x?.devices?.find(d => d.id === j.deviceId && d.tokenHash === null);
-                    if (!x || x.id !== j.sessionId || !device) {
-                        return { status: 'Expired', clearJoin: true };
-                    }
-                    const deviceToken = randomToken(18);
-                    const csrfToken = randomToken(18);
-                    device.tokenHash = sha256(deviceToken);
-                    device.csrfToken = csrfToken;
-                    j.status = 'Redeemed';
-                    j.redeemedAt = nowMs;
-                    return {
-                        status: 'Approved',
-                        clearJoin: true,
-                        deviceToken,
-                        csrfToken,
-                        bill: view(s, x)
-                    };
-                }
-                return { status: j.status, clearJoin: j.status !== 'Pending' };
-            });
-
-            const outCookies = [];
-            if (out.clearJoin) {
-                outCookies.push(clearCookie(cJoinName, cookieOpts(req, 'Lax', 0)));
-            }
-            if (isCancel && out.status === 'Cancelled') {
-                emit('update', 'Join request cancelled');
-            }
-            if (out.status === 'Approved') {
-                outCookies.push(
-                    buildCookie(
-                        guestCookieName(table),
-                        out.deviceToken,
-                        cookieOpts(req, 'Lax', Math.floor(config.guestSessionTtlMs / 1000))
-                    )
-                );
-                return send(req, res, 200, { status: 'Approved', csrfToken: out.csrfToken, bill: out.bill }, { cookies: outCookies });
-            }
-            return send(req, res, 200, { status: out.status }, { cookies: outCookies });
-        }
+        if (['/api/join/request','/api/join/status','/api/join/cancel'].includes(p)) fail('Staff join approval has been retired',410);
 
         // Authenticated Customer Routes
         if (p === '/api/bill') {
@@ -1163,7 +1019,7 @@ const server = http.createServer(async (req, res) => {
 
         if (p === '/api/orders') {
             if (m !== 'POST') fail('Method not allowed', 405);
-            assertAllowedKeys(b, ['table', 'requestId', 'customer', 'notes', 'items'], 'order');
+            assertAllowedKeys(b, ['table', 'requestId', 'customer', 'notes', 'items', 'location', 'pin'], 'order');
             const requestId = requireString(b.requestId, 'requestId', { min: 8, max: 80, pattern: /^[A-Za-z0-9_-]{8,80}$/ });
             const customer = optionalString(b.customer, 'customer name', { max: 80 });
             const notes = optionalString(b.notes, 'special instructions', { max: 500, allowNewlines: true });
@@ -1180,6 +1036,14 @@ const server = http.createServer(async (req, res) => {
                 if (x.status !== 'Open') fail('Bill is locked. Ask staff.');
                 const previous = s.orders.find(o => o.sessionId === x.id && o.requestId === requestId);
                 if (previous) return { created: false, order: previous, table: x.table };
+                const grant = authGuest.match.record.geoGrant;
+                if (!s.geofence) fail('Restaurant location is not configured.',403);
+                if (b.pin !== undefined) {
+                    pinLimit(ip, table, b);
+                    verifyPresence(s, table, table==='Takeaway'?null:x.id, b);
+                } else if (b.location !== undefined) geo.verifyLocation(s.geofence,b.location);
+                else if (!grant || grant.expiresAt <= Date.now() || grant.revision !== s.geofence.revision) fail('Verify your location before placing an order.',403);
+                delete authGuest.match.record.geoGrant;
                 const sessionOrderCount = s.orders.filter(o => o.sessionId === x.id).length;
                 if (sessionOrderCount >= MAX_ORDERS_PER_SESSION) {
                     fail('Order limit reached for this session. Ask staff.', 429, { retryAfter: 60 });
@@ -1317,6 +1181,7 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
         if (!res.headersSent) {
             const status = err.status || 500;
+            if ([400,403,429].includes(status) && ['/api/join','/api/orders'].includes((req.url||'').split('?')[0])) db.logSecurityEvent('WARN','ORDER_ACCESS_OR_VALIDATION_FAILED',ipHash,{status});
             const payload = { error: err.status ? err.message : 'Server error', ...(err.extra?.mfaRequired ? { mfaRequired: true } : {}) };
             const clearCookies = [];
             if (err.extra?.clearCookie) {

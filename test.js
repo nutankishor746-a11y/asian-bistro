@@ -150,21 +150,15 @@ async function stop() {
         const s1 = (await admin.call('/api/admin/session', 'POST', { table: '1' }, 201)).body;
         assert(s1.id);
 
-        // Table 1 requires device approval, not direct /api/join
+        // Location verification replaces manual join approval.
         await guest.call('/api/join', 'POST', { table: '1' }, 403);
-        const jr = (await guest.call('/api/join/request', 'POST', { table: '1' }, 201)).body;
-        assert(jr.id);
-        assert.equal((await guest.call('/api/join/status', 'POST', { table: '1' })).body.status, 'Pending');
-
-        const stateWithJoin = (await admin.call('/api/admin/state')).body;
-        assert(stateWithJoin.joinRequests.some(j => j.id === jr.id));
-
-        await admin.call('/api/admin/join', 'POST', { id: jr.id, action: 'approve' });
-        const approved = (await guest.call('/api/join/status', 'POST', { table: '1' })).body;
-        assert.equal(approved.status, 'Approved');
+        await admin.call('/api/admin/geofence','PUT',{latitude:23.25,longitude:77.4,radius:50,maxAccuracy:25});
+        await guest.call('/api/join/request','POST',{table:'1'},410);
+        const approved=(await guest.call('/api/join','POST',{table:'1',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}})).body;
+        assert.equal(approved.bill.id,s1.id);
         assert(guest.cookies.has('ab_guest_t1'));
 
-        const order = { table: '1', requestId: 'test-order-1', items: [{ id: dish.id, qty: 2, price: dish.price }] };
+        const order = { table: '1', location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}, requestId: 'test-order-1', items: [{ id: dish.id, qty: 2, price: dish.price }] };
         await guest.call('/api/orders', 'POST', order, 400);
 
         await admin.call('/api/admin/dish', 'PUT', {
@@ -218,9 +212,7 @@ async function stop() {
 
         // Fresh session on Table 1 isolates old guest and starts at 0
         const guest2 = new Client();
-        const jr2 = (await guest2.call('/api/join/request', 'POST', { table: '1' }, 201)).body;
-        await admin.call('/api/admin/join', 'POST', { id: jr2.id, action: 'approve' });
-        await guest2.call('/api/join/status', 'POST', { table: '1' });
+        await guest2.call('/api/join','POST',{table:'1',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}});
         assert.equal((await guest2.call('/api/bill?table=1')).body.total, 0);
 
         const a = (await guest2.call('/api/orders', 'POST', { ...order, requestId: 'counter-order-1' }, 201)).body;
@@ -239,7 +231,7 @@ async function stop() {
 
         // Takeaway flow + leave session
         const takeaway = new Client();
-        await takeaway.call('/api/join', 'POST', { table: 'Takeaway' });
+        await takeaway.call('/api/join', 'POST', { table: 'Takeaway',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()} });
         assert(takeaway.cookies.has('ab_guest_Takeaway'));
         await takeaway.call('/api/session/leave', 'POST', { table: 'Takeaway' });
         assert(!takeaway.cookies.has('ab_guest_Takeaway'));
@@ -251,7 +243,7 @@ async function stop() {
         assert.equal((await guest2.call('/api/bill?table=1')).body.payment.status, 'Paid');
         assert((await admin.call('/api/admin/state')).body.payments.length >= 2);
 
-        console.log('PASS: functional regression suite (migration, cookie+CSRF auth, device approval, table isolation, idempotency, locked billing, UPI & counter verification, QR generation, leave session, restart persistence)');
+        console.log('PASS: functional regression suite (migration, cookie+CSRF auth, location verification, table isolation, idempotency, locked billing, UPI & counter verification, QR generation, leave session, restart persistence)');
     } finally {
         await stop();
         fs.rmSync(dir, { recursive: true, force: true });

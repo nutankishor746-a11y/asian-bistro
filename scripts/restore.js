@@ -19,8 +19,8 @@ try {
         if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok') throw Error('Snapshot integrity check failed');
         const state=JSON.parse(db.prepare('SELECT body FROM state WHERE id=1').get().body);
         // Restore never reactivates stale authentication credentials.
-        state.joins=[]; state.subscriptions=[];
-        for(const x of state.sessions){delete x.token; delete x.tokenHash; delete x.code; delete x.csrfToken; x.devices=[];}
+        state.joins=[]; state.subscriptions=[]; state.geoPins={};
+        for(const x of state.sessions){delete x.token; delete x.tokenHash; delete x.code; delete x.csrfToken; delete x.geoGrant; x.devices=[];}
         db.exec('BEGIN IMMEDIATE');
         db.prepare('UPDATE state SET body=? WHERE id=1').run(JSON.stringify(state));
         if(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='admin_sessions'").get())db.exec('DELETE FROM admin_sessions');

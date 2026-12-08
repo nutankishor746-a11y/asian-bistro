@@ -355,34 +355,23 @@ async function stopServer(child) {
         });
         assert.equal(ssrfPush.status, 400);
 
-        // Customer Join & One-Time Approval + Price Manipulation + Cross-Table IDOR + Closed Session Expiry
-        const jr = await guest.req('/api/join/request', { method: 'POST', body: { table: '1' } });
-        assert.equal(jr.status, 201);
-        assert.equal(jr.data.secret, undefined, 'Join secret must stay in HttpOnly cookie only');
-
-        await admin.req('/api/admin/join', {
-            method: 'POST',
-            body: { id: jr.data.id, action: 'approve' }
-        });
-        const redeem1 = await guest.req('/api/join/status', { method: 'POST', body: { table: '1' } });
-        assert.equal(redeem1.status, 200);
-        assert.equal(redeem1.data.status, 'Approved');
-
-        // Replaying join status with saved cookie cannot mint another token
-        const redeem2 = await guest.req('/api/join/status', { method: 'POST', body: { table: '1' } });
-        assert.equal(redeem2.status, 410);
+        // Location verification, retired approval API, and guest security.
+        const configured=await admin.req('/api/admin/geofence',{method:'PUT',body:{latitude:23.25,longitude:77.4,radius:50,maxAccuracy:25}});assert.equal(configured.status,200);
+        const jr=await guest.req('/api/join/request',{method:'POST',body:{table:'1'}});assert.equal(jr.status,410);
+        const redeem1=await guest.req('/api/join',{method:'POST',body:{table:'1',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}}});assert.equal(redeem1.status,200);
+        assert.equal((await guest.req('/api/join/status',{method:'POST',body:{table:'1'}})).status,410);
 
         // Price manipulation rejected
         const tamperedPrice = await guest.req('/api/orders', {
             method: 'POST',
-            body: { table: '1', requestId: 'sec-price-tamper-1', items: [{ id: dish.id, price: 0.01, qty: 1 }] }
+            body: { table: '1', location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}, requestId: 'sec-price-tamper-1', items: [{ id: dish.id, price: 0.01, qty: 1 }] }
         });
         assert.equal(tamperedPrice.status, 400);
 
         // Type confusion on cart items rejected cleanly with 400 (never 500)
         const typeConfusion = await guest.req('/api/orders', {
             method: 'POST',
-            body: { table: '1', requestId: 'sec-type-conf-1', items: [null] }
+            body: { table: '1', location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}, requestId: 'sec-type-conf-1', items: [null] }
         });
         assert.equal(typeConfusion.status, 400);
 
@@ -390,12 +379,12 @@ async function stopServer(child) {
         const guestNoCsrf = await guest.req('/api/orders', {
             method: 'POST',
             omitCsrf: true,
-            body: { table: '1', requestId: 'sec-nocsrf-1', items: [{ id: dish.id, price: dish.price, qty: 1 }] }
+            body: { table: '1', location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}, requestId: 'sec-nocsrf-1', items: [{ id: dish.id, price: dish.price, qty: 1 }] }
         });
         assert.equal(guestNoCsrf.status, 403);
 
         // Cross-table IDOR blocked
-        await guestOther.req('/api/join', { method: 'POST', body: { table: 'Takeaway' } });
+        await guestOther.req('/api/join', { method: 'POST', body: { table: 'Takeaway',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()} } });
         const crossTableBill = await guest.req('/api/bill?table=Takeaway');
         assert.equal(crossTableBill.status, 401);
         const crossTableOrder = await guest.req('/api/orders', {
@@ -407,7 +396,7 @@ async function stopServer(child) {
         // Place valid order, complete, pay, verify closed-session immutability & expiry
         const ord = await guest.req('/api/orders', {
             method: 'POST',
-            body: { table: '1', requestId: 'sec-valid-ord-1', customer: '=HYPERLINK("http://evil","x")', notes: 'normal', items: [{ id: dish.id, price: dish.price, qty: 1 }] }
+            body: { table: '1', location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}, requestId: 'sec-valid-ord-1', customer: '=HYPERLINK("http://evil","x")', notes: 'normal', items: [{ id: dish.id, price: dish.price, qty: 1 }] }
         });
         assert.equal(ord.status, 201);
         await admin.req(`/api/admin/orders/${ord.data.id}`, { method: 'PATCH', body: { status: 'Completed' } });
@@ -424,7 +413,7 @@ async function stopServer(child) {
 
         // Close empty Takeaway -> immediately returns 410 on /api/bill
         const tk = new Client(s1.base);
-        await tk.req('/api/join', { method: 'POST', body: { table: 'Takeaway' } });
+        await tk.req('/api/join', { method: 'POST', body: { table: 'Takeaway',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()} } });
         const tkBill = await tk.req('/api/bill?table=Takeaway');
         await admin.req('/api/admin/session/close', { method: 'POST', body: { id: tkBill.data.id } });
         const tkAfterClose = await tk.req('/api/bill?table=Takeaway');
