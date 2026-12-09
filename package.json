@@ -1,12 +1,12 @@
 {
   "name": "asian-bistro-v4",
-  "version": "5.0.1",
+  "version": "5.0.3",
   "private": true,
   "scripts": {
     "start": "node server.js",
     "test": "node test.js",
     "test:security": "node test.security.js",
-    "check": "node --check server.js && node --check lib/auth.js && node --check lib/config.js && node --check lib/db.js && node --check lib/security.js && node --check lib/validate.js && node --check public/app.js && node --check public/admin.js && node --check public/sw.js && node --check scripts/hash-password.js && node --check test.js && node --check test.security.js && node --check lib/backup.js && node --check lib/gst.js && node --check scripts/backup.js && node --check scripts/restore.js && node --check test.stability.js && node --check scripts/setup-secure.js && node --check test.performance.js && node --check lib/geofence.js && node --check test.geofence.js",
+    "check": "node --check server.js && node --check lib/auth.js && node --check lib/config.js && node --check lib/db.js && node --check lib/security.js && node --check lib/validate.js && node --check public/app.js && node --check public/admin.js && node --check public/sw.js && node --check scripts/hash-password.js && node --check test.js && node --check test.security.js && node --check lib/backup.js && node --check lib/gst.js && node --check scripts/backup.js && node --check scripts/restore.js && node --check test.stability.js && node --check scripts/setup-secure.js && node --check test.performance.js && node --check lib/geofence.js && node --check test.geofence.js && node --check lib/table-qr.js && node --check lib/engagement.js && node --check test.engagement.js",
     "hash-password": "node scripts/hash-password.js",
     "audit:deps": "npm audit --audit-level=moderate",
     "backup": "node scripts/backup.js",
@@ -14,7 +14,8 @@
     "test:stability": "node test.stability.js",
     "setup:secure": "node scripts/setup-secure.js",
     "test:performance": "node test.performance.js",
-    "test:geofence": "node test.geofence.js"
+    "test:geofence": "node test.geofence.js",
+    "test:engagement": "node test.engagement.js"
   },
   "engines": {
     "node": ">=22.13.0"

@@ -13,3 +13,6 @@
 .geo-map-credit[hidden] { display:none; }
 .geo-panel input[type=range] { accent-color:#244638; padding:0; }
 .geo-pin-result { font-size:1.25rem; font-weight:700; color:#244638; overflow-wrap:anywhere; }
+
+/* ASIAN BISTRO V5.0.3 — ENGAGEMENT SETTINGS */
+.ab-eng-settings{margin-top:18px;overflow-wrap:anywhere}.ab-eng-settings h2{margin-top:0}.ab-eng-toggle{display:flex;align-items:center;gap:10px;font-weight:700;margin-top:20px}.ab-eng-toggle input{width:18px;height:18px;accent-color:#244638}.ab-eng-settings textarea{resize:vertical}.ab-eng-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:15px 0}.ab-eng-stats>div{border:1px solid #dce1d9;border-radius:12px;padding:14px;background:#f7f4ef}.ab-eng-stats span{display:block;font-size:12px;color:#62665e}.ab-eng-stats strong{display:block;font-size:25px;color:#244638;margin-top:6px}@media(max-width:700px){.ab-eng-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}

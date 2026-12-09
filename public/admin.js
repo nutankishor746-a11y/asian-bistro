@@ -98,7 +98,7 @@ function login() {
 const tabs = ['Orders', 'Menu', 'Tables & billing', 'Location security', 'Payments', 'Bills', 'Payment settings', 'Notifications', 'Settings', 'Table QR codes'];
 
 function shell() {
-    $('#app').innerHTML = `<div class="admin-shell"><aside class="sidebar"><div class="side-brand"><div class="brand-emblem">AB</div><div>${esc(state.restaurant.name)}<br><small>Management suite · V5.0</small></div></div><div class="nav-label">WORKSPACE</div><nav class="side-nav">${tabs.map(k => `<button data-tab="${esc(k)}">${esc(k)}</button>`).join('')}</nav><div class="sidebar-bottom"><a href="/" target="_blank" rel="noopener">Customer menu ↗</a><button id="logout">Sign out</button></div></aside><main class="admin-main"><div class="workspace-top"><div><small>Restaurant management</small><br><strong id="workspaceDate">${dayLabel(dayKey(Date.now()))}</strong></div><span class="connection" id="connection">Connected</span></div><div id="content"></div></main></div>`;
+    $('#app').innerHTML = `<div class="admin-shell"><aside class="sidebar"><div class="side-brand"><div class="brand-emblem">AB</div><div>Cozy & Neighborhood<br><small>Management suite · V5.0</small></div></div><div class="nav-label">WORKSPACE</div><nav class="side-nav">${tabs.map(k => `<button data-tab="${esc(k)}">${esc(k)}</button>`).join('')}</nav><div class="sidebar-bottom"><a href="/" target="_blank" rel="noopener">Customer menu ↗</a><button id="logout">Sign out</button></div></aside><main class="admin-main"><div class="workspace-top"><div><small>Restaurant management</small><br><strong id="workspaceDate">${dayLabel(dayKey(Date.now()))}</strong></div><span class="connection" id="connection">Connected</span></div><div id="content"></div></main></div>`;
     document.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => { tab = b.dataset.tab; render(); }; });
     $('#logout').onclick = async () => {
         try {
@@ -491,7 +491,7 @@ function tablesView() {
 
 function locationSecurityView() {
     const g=state.geofence || {};
-    $('#content').innerHTML=heading('Location security','Orders are locked until a restaurant location is saved. GPS applies to dine-in and takeaway.') + `<section class="panel geo-panel"><h2>Restaurant boundary</h2><p class="muted">Set the centre while physically at the restaurant. The circle is a local metric preview. Optionally load a street map underneath it. GPS cannot prove physical presence against spoofing.</p><div class="geo-coordinates"><div class="field"><label>Latitude</label><input id="geoLat" type="number" step="any" min="-85" max="85" value="${esc(g.latitude ?? '')}"></div><div class="field"><label>Longitude</label><input id="geoLon" type="number" step="any" min="-180" max="180" value="${esc(g.longitude ?? '')}"></div></div><button class="add" id="geoHere">Set current location</button> <a id="geoMap" target="_blank" rel="noopener noreferrer" hidden>Open street map ↗</a><p id="geoStatus" role="status" class="muted"></p><div class="field"><label>Allowed radius: <strong id="geoRadiusLabel"></strong></label><input id="geoRadius" type="range" min="10" max="150" step="1" value="${esc(g.radius ?? 50)}"></div><div class="field"><label>Maximum GPS uncertainty (metres)</label><input id="geoAccuracy" type="number" min="5" max="100" value="${esc(g.maxAccuracy ?? 25)}"></div><button class="add" id="geoLoadMap">Load street map</button><p class="muted">Optional: sends the map area, browser IP and site origin to OpenStreetMap. No customer location is sent.</p><div class="geo-map-frame"><canvas id="geoTiles" width="340" height="340" aria-hidden="true"></canvas><svg id="geoPreview" class="geo-preview" viewBox="0 0 340 340" role="img" aria-label="Metric restaurant boundary preview"><defs><pattern id="geoGrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#d5ded2"/></pattern></defs><rect id="geoBase" width="340" height="340" fill="#edf1eb"/><rect id="geoGridRect" width="340" height="340" fill="url(#geoGrid)"/><path d="M170 10V330M10 170H330" stroke="#a3b2a3" stroke-dasharray="4 4"/><circle id="geoCircle" cx="170" cy="170" r="50" fill="#4a7857" fill-opacity=".2" stroke="#244638" stroke-width="2"/><circle cx="170" cy="170" r="5" fill="#244638"/><text x="170" y="158" text-anchor="middle" fill="#244638" font-size="11">Restaurant centre</text><path d="M20 310h50m-50 -4v8m50 -8v8" stroke="#244638"/><text x="45" y="303" text-anchor="middle" font-size="10">50 m</text><text x="322" y="18" font-size="12" fill="#244638">N</text></svg><a id="geoMapCredit" class="geo-map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" hidden>© OpenStreetMap contributors</a></div><p id="geoMapStatus" role="status" class="muted"></p><p class="muted">Click the map or grid to move the centre by that distance. The radius stays centred on the new point. Test the edges of your actual dining area.</p><button class="primary" id="geoSave">Save location security</button></section><section class="panel"><h2>Emergency access PIN</h2><p class="muted">Only issue to a guest physically present. Single use, expires in 5 minutes. A join PIN authorizes one order within 5 minutes; afterwards use GPS or a new PIN.</p><div class="field"><label>Table</label><select id="geoTable">${Array.from({length:state.restaurant.tableCount},(_,i)=>`<option value="${i+1}">Table ${i+1}</option>`).join('')}<option value="Takeaway">Takeaway</option></select></div><button class="primary" id="geoPin">Generate PIN</button><p id="geoPinResult" role="status" class="geo-pin-result"></p></section>`;
+    $('#content').innerHTML=heading('Location security','Orders are locked until a restaurant location is saved. GPS applies to dine-in and takeaway.') + `<section class="panel geo-panel"><h2>Restaurant boundary</h2><p class="muted">Set the centre while physically at the restaurant. The circle is a local metric preview. Optionally load a street map underneath it. GPS cannot prove physical presence against spoofing.</p><div class="geo-coordinates"><div class="field"><label>Latitude</label><input id="geoLat" type="number" step="any" min="-85" max="85" value="${esc(g.latitude ?? '')}"></div><div class="field"><label>Longitude</label><input id="geoLon" type="number" step="any" min="-180" max="180" value="${esc(g.longitude ?? '')}"></div></div><button class="add" id="geoHere">Set current location</button> <a id="geoMap" target="_blank" rel="noopener noreferrer" hidden>Open street map ↗</a><p id="geoStatus" role="status" class="muted"></p><div class="field"><label>Allowed radius: <strong id="geoRadiusLabel"></strong></label><input id="geoRadius" type="range" min="10" max="150" step="1" value="${esc(g.radius ?? 50)}"></div><div class="field"><label>Maximum GPS uncertainty (metres)</label><input id="geoAccuracy" type="number" min="5" max="100" value="${esc(g.maxAccuracy ?? 25)}"></div><div class="field"><label>GPS verification mode</label><select id="geoMode"><option value="balanced" ${g.mode!=='strict'?'selected':''}>Balanced — recommended</option><option value="strict" ${g.mode==='strict'?'selected':''}>Strict — conservative boundary</option></select><p class="muted">Balanced checks the reported point inside the radius and requires acceptable accuracy. Strict also requires the uncertainty circle inside.</p></div><button class="add" id="geoLoadMap">Load street map</button><p class="muted">Optional: sends the map area, browser IP and site origin to OpenStreetMap. No customer location is sent.</p><div class="geo-map-frame"><canvas id="geoTiles" width="340" height="340" aria-hidden="true"></canvas><svg id="geoPreview" class="geo-preview" viewBox="0 0 340 340" role="img" aria-label="Metric restaurant boundary preview"><defs><pattern id="geoGrid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#d5ded2"/></pattern></defs><rect id="geoBase" width="340" height="340" fill="#edf1eb"/><rect id="geoGridRect" width="340" height="340" fill="url(#geoGrid)"/><path d="M170 10V330M10 170H330" stroke="#a3b2a3" stroke-dasharray="4 4"/><circle id="geoCircle" cx="170" cy="170" r="50" fill="#4a7857" fill-opacity=".2" stroke="#244638" stroke-width="2"/><circle cx="170" cy="170" r="5" fill="#244638"/><text x="170" y="158" text-anchor="middle" fill="#244638" font-size="11">Restaurant centre</text><path d="M20 310h50m-50 -4v8m50 -8v8" stroke="#244638"/><text x="45" y="303" text-anchor="middle" font-size="10">50 m</text><text x="322" y="18" font-size="12" fill="#244638">N</text></svg><a id="geoMapCredit" class="geo-map-credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer" hidden>© OpenStreetMap contributors</a></div><p id="geoMapStatus" role="status" class="muted"></p><p class="muted">Click the map or grid to move the centre by that distance. The radius stays centred on the new point. Test the edges of your actual dining area.</p><button class="primary" id="geoSave">Save location security</button></section><section class="panel"><h2>Emergency access PIN</h2><p class="muted">Only issue to a guest physically present. Single use, expires in 5 minutes. A join PIN authorizes one order within 5 minutes; afterwards use GPS or a new PIN.</p><div class="field"><label>Table</label><select id="geoTable">${Array.from({length:state.restaurant.tableCount},(_,i)=>`<option value="${i+1}">Table ${i+1}</option>`).join('')}<option value="Takeaway">Takeaway</option></select></div><button class="primary" id="geoPin">Generate PIN</button><p id="geoPinResult" role="status" class="geo-pin-result"></p></section>`;
     const coordinates=()=>({latitude:$('#geoLat').value===''?NaN:Number($('#geoLat').value),longitude:$('#geoLon').value===''?NaN:Number($('#geoLon').value)});
     let mapEpoch=0, mapCentre='';
     function resetMap(){mapEpoch++;mapCentre='';$('#geoBase').setAttribute('fill','#edf1eb');$('#geoGridRect').setAttribute('visibility','visible');$('#geoMapCredit').hidden=true;$('#geoTiles').getContext('2d').clearRect(0,0,340,340);$('#geoMapStatus').textContent='';}
@@ -517,9 +517,23 @@ function locationSecurityView() {
         if(!done.length||!done.every(Boolean)){resetMap();$('#geoMapStatus').textContent='Street map unavailable; the local radius grid still works.';return;}
         $('#geoBase').setAttribute('fill','none');$('#geoGridRect').setAttribute('visibility','hidden');$('#geoMapCredit').hidden=false;$('#geoMapStatus').textContent='Map preview loaded. Confirm the centre before saving.';
     };
-    $('#geoHere').onclick=()=>{if(!window.isSecureContext||!navigator.geolocation){$('#geoStatus').textContent='Trusted HTTPS is required for GPS.';return;}$('#geoStatus').textContent='Finding location…';navigator.geolocation.getCurrentPosition(p=>{if(!$('#geoLat'))return;$('#geoLat').value=p.coords.latitude.toFixed(7);$('#geoLon').value=p.coords.longitude.toFixed(7);$('#geoStatus').textContent='Reported accuracy: '+Math.round(p.coords.accuracy)+' m. Confirm the centre before saving.';draw();},e=>{if($('#geoStatus'))$('#geoStatus').textContent=e.message;},{enableHighAccuracy:true,maximumAge:0,timeout:15000});};
+    $('#geoHere').onclick=()=>{
+        if(!window.isSecureContext||!navigator.geolocation){$('#geoStatus').textContent='Trusted HTTPS is required for GPS.';return;}
+        const btn=$('#geoHere'), status=$('#geoStatus');btn.disabled=true;status.textContent='Finding best location reading…';
+        let samples=[],watcher,timer,finished=false;
+        const finish=err=>{
+            if(finished)return;finished=true;clearTimeout(timer);if(watcher!==undefined)navigator.geolocation.clearWatch(watcher);
+            if(!btn.isConnected)return;btn.disabled=false;
+            samples=samples.filter(p=>Date.now()-p.timestamp<20000).sort((a,b)=>a.coords.accuracy-b.coords.accuracy);
+            if(!samples.length||err?.code===1){status.textContent='Location unavailable. Enable precise location or enter coordinates manually.';return;}
+            const p=samples[0];$('#geoLat').value=p.coords.latitude.toFixed(7);$('#geoLon').value=p.coords.longitude.toFixed(7);
+            status.textContent='Reported accuracy: '+Math.round(p.coords.accuracy)+' m. '+(p.coords.accuracy>25?'Weak GPS signal; check the map or retry before saving.':'Confirm the centre before saving.');draw();
+        };
+        timer=setTimeout(()=>finish(),10000);
+        try{watcher=navigator.geolocation.watchPosition(p=>{if(!btn.isConnected){finish();return;}if(!Number.isFinite(p.coords.latitude)||!Number.isFinite(p.coords.longitude)||!Number.isFinite(p.coords.accuracy)||p.coords.accuracy<=0||!Number.isFinite(p.timestamp)||Date.now()-p.timestamp>20000)return;if(!samples.some(x=>x.timestamp===p.timestamp))samples.push(p);if(samples.length>=3||(samples.length>=2&&Math.min(...samples.map(x=>x.coords.accuracy))<=15))finish();},e=>{if(e.code===1)finish(e);},{enableHighAccuracy:true,maximumAge:0,timeout:10000});if(finished)navigator.geolocation.clearWatch(watcher);}catch(e){finish(e);}
+    };
     $('#geoPreview').onclick=e=>{const c=coordinates();if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude))return;const svg=$('#geoPreview'),p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;const q=p.matrixTransform(svg.getScreenCTM().inverse());const lat=c.latitude+(170-q.y)/111194.9266,lon=c.longitude+(q.x-170)/(111194.9266*Math.cos(c.latitude*Math.PI/180));if(Math.abs(lat)>85||Math.abs(lon)>180)return;$('#geoLat').value=lat.toFixed(7);$('#geoLon').value=lon.toFixed(7);draw();};
-    $('#geoSave').onclick=async()=>{try{const c=coordinates();if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude))throw Error('Set valid coordinates first.');if(!confirm('Save this ordering boundary? Existing emergency PINs will be invalidated.'))return;await api('geofence','PUT',{...c,radius:Number($('#geoRadius').value),maxAccuracy:Number($('#geoAccuracy').value)});await update(true);toast('Location security saved');}catch(e){toast(e.message);}};
+    $('#geoSave').onclick=async()=>{try{const c=coordinates();if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude))throw Error('Set valid coordinates first.');if(!confirm('Save this ordering boundary? Existing emergency PINs will be invalidated.'))return;await api('geofence','PUT',{...c,radius:Number($('#geoRadius').value),maxAccuracy:Number($('#geoAccuracy').value),mode:$('#geoMode').value});await update(true);toast('Location security saved');}catch(e){toast(e.message);}};
     $('#geoPin').onclick=async()=>{try{const table=$('#geoTable').value;const r=await api('geofence/pin','POST',{table});if($('#geoPinResult'))$('#geoPinResult').textContent=`${tableName(table)} · ${r.pin} · expires ${dt(r.expiresAt)}`;}catch(e){toast(e.message);}};
     draw();
 }
@@ -722,6 +736,8 @@ function settingsView() {
     const s = state.restaurant;
     $('#content').innerHTML = heading('Restaurant settings')
         + `<section class="panel">${[['name', 'Restaurant name'], ['tagline', 'Tagline'], ['phone', 'Phone'], ['tableCount', 'Number of tables']].map(([k, label]) => `<div class="field"><label>${esc(label)}</label><input id="${esc(k)}" value="${esc(s[k])}"></div>`).join('')}<button class="primary" id="save">Save settings</button></section>`;
+    $('#content').insertAdjacentHTML('beforeend', engagementSettingsHTML());
+    bindEngagementSettings();
     $('#save').onclick = () => mutate('settings', 'PUT', {
         name: $('#name').value,
         tagline: $('#tagline').value,
@@ -730,21 +746,49 @@ function settingsView() {
     });
 }
 
+function engagementSettingsHTML(){
+    const g=state.engagement||{googleEnabled:true,instagramEnabled:true};
+    const a=state.engagementAnalytics||{month:'',paid:0,google:0,instagram:0};
+    const rate=a.paid?(100*a.google/a.paid).toFixed(1):'0.0';
+    return `<section class="panel ab-eng-settings"><h2>Reviews &amp; Social Media</h2><p class="muted">Optional links shown only after staff verifies payment. Customers can always skip feedback and download their receipt.</p><label class="ab-eng-toggle"><input id="engGoogleEnabled" type="checkbox" ${g.googleEnabled?'checked':''}> Enable Google Reviews</label><div class="field"><label for="engGoogleUrl">Google review link</label><input type="url" id="engGoogleUrl" maxlength="1000" placeholder="https://g.page/r/…/review" value="${esc(g.googleUrl||'')}"><small class="muted">Copy the review link from your Google Business Profile. Leave blank to hide.</small></div><label class="ab-eng-toggle"><input id="engInstagramEnabled" type="checkbox" ${g.instagramEnabled?'checked':''}> Enable Instagram</label><div class="field"><label for="engInstagramUrl">Instagram profile URL</label><input type="url" id="engInstagramUrl" maxlength="1000" placeholder="https://www.instagram.com/restaurant/" value="${esc(g.instagramUrl||'')}"><small class="muted">Leave blank if your restaurant has no Instagram.</small></div><button class="primary" id="engSave">Save review &amp; social settings</button><p class="muted" role="status" id="engSaveStatus"></p></section><section class="panel ab-eng-settings"><h2>Customer engagement</h2><p class="muted">Paid bills in ${esc(a.month)} (IST). Unique bills per clicked channel, not actual reviews or followers.</p><div class="ab-eng-stats"><div><span>Paid bills</span><strong>${Number(a.paid)}</strong></div><div><span>Google review clicks</span><strong>${Number(a.google)}</strong></div><div><span>Instagram clicks</span><strong>${Number(a.instagram)}</strong></div><div><span>Google click rate</span><strong>${rate}%</strong></div></div><button class="add" id="engRefresh">Refresh analytics</button></section>`;
+}
+function bindEngagementSettings(){
+    $('#engSave').onclick=async()=>{
+        const btn=$('#engSave');btn.disabled=true;
+        try{await api('engagement','PUT',{googleEnabled:$('#engGoogleEnabled').checked,instagramEnabled:$('#engInstagramEnabled').checked,googleUrl:$('#engGoogleUrl').value,instagramUrl:$('#engInstagramUrl').value});await update(true);if(tab==='Settings'&&$('#engSaveStatus'))$('#engSaveStatus').textContent='Saved successfully.';toast('Review & social settings saved');}
+        catch(e){if($('#engSaveStatus'))$('#engSaveStatus').textContent=e.message;}
+        finally{if(btn.isConnected)btn.disabled=false;}
+    };
+    const refreshAnalytics=async()=>{await update(true);if(tab==='Settings'&&$('#engRefresh')){
+        const panel=$('#engRefresh').closest('section'),tmp=document.createElement('div');tmp.innerHTML=engagementSettingsHTML();panel.replaceWith(tmp.lastElementChild);$('#engRefresh').onclick=refreshAnalytics;
+    }};
+    $('#engRefresh').onclick=refreshAnalytics;
+}
+
 function qrView() {
     $('#content').innerHTML = heading('Table QR codes', 'Use your public HTTPS URL for real customers.')
-        + `<section class="panel"><div class="field"><label>Customer website URL</label><input id="base" value="${esc(location.origin + '/')}"></div><button class="primary" id="generate">Generate QR cards</button> <button class="add" id="print">Print</button><div id="qrs" class="qr-grid"></div></section>`;
-    $('#generate').onclick = () => {
+        + `<section class="panel"><div class="field"><label>Customer website URL</label><input id="base" value="${esc(location.origin + '/')}"></div><button class="primary" id="generate">Generate secure QR cards</button> <button class="add" id="print">Print</button><p class="muted">Replace previous printed table codes once. Regenerate only if a QR is compromised. Existing bills stay accessible.</p><div id="qrs" class="qr-grid"></div></section>`;
+    const generate = async () => {
         try {
             const u = new URL($('#base').value);
-            if (!['http:', 'https:'].includes(u.protocol)) throw Error();
+            if (!['http:', 'https:'].includes(u.protocol)||u.username||u.password) throw Error('Enter a valid website URL');
+            u.searchParams.delete('table');u.hash='';const base=u.href;
+            const {keys}=await api('table-keys');
+            if(!$('#qrs'))return;
             $('#qrs').innerHTML = Array.from({ length: state.restaurant.tableCount }, (_, i) => {
-                u.searchParams.set('table', i + 1);
-                return `<div class="qr-card"><b>${esc(state.restaurant.name)}</b><h3>${esc(tableName(i + 1))}</h3><img width="150" height="150" src="/api/admin/qr?text=${encodeURIComponent(u.href)}"><small>Scan menu · Verify location</small></div>`;
+                const table=String(i+1);
+                u.searchParams.set('table',table);
+                u.hash='key='+keys[table];
+                return `<div class="qr-card"><b>${esc(state.restaurant.name)}</b><h3>${esc(tableName(table))}</h3><img width="150" height="150" src="/api/admin/table-qr?table=${table}&amp;base=${encodeURIComponent(base)}"><small>Scan menu · Verify location</small><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">Open table link</a><button class="add" data-rotate-qr="${table}">Regenerate QR</button></div>`;
             }).join('');
-        } catch {
-            alert('Enter a valid website URL');
-        }
+            $('#qrs').querySelectorAll('[data-rotate-qr]').forEach(btn=>btn.onclick=async()=>{
+                if(!confirm('Regenerate this table QR? The old printed code will stop allowing new orders.'))return;
+                btn.disabled=true;
+                try{await api('table-keys/rotate','POST',{table:btn.dataset.rotateQr});await generate();}catch(e){toast(e.message);btn.disabled=false;}
+            });
+        } catch(e) { toast(e.message); }
     };
+    $('#generate').onclick=generate;
     $('#print').onclick = () => print();
 }
 

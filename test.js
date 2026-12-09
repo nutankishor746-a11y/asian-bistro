@@ -19,6 +19,7 @@ const base = `http://127.0.0.1:${port}`;
 const pass = 'Test-Strong-Passphrase-2026!';
 let server;
 
+let tableKeys = {};
 class Client {
     constructor() {
         this.cookies = new Map();
@@ -48,6 +49,7 @@ class Client {
     }
 
     async call(url, method = 'GET', data, expected = 200, extraHeaders = {}) {
+        if (['/api/join','/api/orders'].includes(url) && data && tableKeys[data.table] && !Object.hasOwn(data,'qrKey')) data={...data,qrKey:tableKeys[data.table]};
         const headers = {
             'Content-Type': 'application/json',
             ...extraHeaders
@@ -121,6 +123,7 @@ async function stop() {
 
         await anon.call('/api/admin/state', 'GET', null, 401);
         await admin.call('/api/admin/login', 'POST', { password: pass });
+        tableKeys=(await admin.call('/api/admin/table-keys')).body.keys;
         assert(admin.cookies.has('ab_admin_session'));
         assert(admin.csrf.length >= 32);
 

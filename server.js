@@ -44,9 +44,14 @@ const { openDatabase } = require('./lib/db');
 const { snapshot } = require('./lib/backup');
 const { issueInvoice } = require('./lib/gst');
 const geo = require('./lib/geofence');
+const tableQr = require('./lib/table-qr');
+const engagement = require('./lib/engagement');
 
 const config = loadConfig(__dirname);
 const db = openDatabase(config.dataDir);
+// Initialize persisted table tokens without replacing historical restaurant records.
+const qrState = db.readState();
+if (JSON.stringify(qrState.tableQrKeys) !== JSON.stringify(tableQr.ensureKeys({restaurant:qrState.restaurant,tableQrKeys:{...qrState.tableQrKeys}}))) db.updateState(s=>tableQr.ensureKeys(s));
 // Revoke admin sessions when configured credentials change, not on every restart.
 if (db.readState().credentialEpoch !== config.credentialEpoch) {
     db.db.exec('DELETE FROM admin_sessions');
@@ -594,6 +599,8 @@ const server = http.createServer(async (req, res) => {
                         bill: view(s, x)
                     })),
                     geofence: s.geofence || null,
+                    engagement: engagement.get(s),
+                    engagementAnalytics: engagement.analytics(s),
                     payments: s.payments,
                     settings: s.settings,
                     audit: s.audit,
@@ -644,6 +651,26 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
 
+            if (p === '/api/admin/table-keys') {
+                if (m !== 'GET') fail('Method not allowed',405);
+                return send(req,res,200,{keys:db.readState().tableQrKeys});
+            }
+            if (p === '/api/admin/table-qr') {
+                if (m !== 'GET') fail('Method not allowed',405);
+                const s=db.readState(),table=u.searchParams.get('table')||'';
+                if(!validTable(s,table))fail('Invalid table');
+                const target=new URL(validateQrUrl(u.searchParams.get('base')||''));
+                target.searchParams.set('table',table);target.hash='key='+s.tableQrKeys[table];
+                return send(req,res,200,renderQrSvg(target.href),{kind:'svg',contentType:'image/svg+xml; charset=utf-8'});
+            }
+            if (p === '/api/admin/table-keys/rotate') {
+                if (m !== 'POST') fail('Method not allowed',405);
+                assertAllowedKeys(b,['table'],'QR rotation');
+                const table=requireString(b.table,'table',{min:1,max:3});
+                const key=db.updateState(s=>tableQr.rotate(s,table));
+                db.logSecurityEvent('INFO','TABLE_QR_ROTATED',ipHash,{table});
+                return send(req,res,200,{key});
+            }
             if (p === '/api/admin/qr') {
                 if (m !== 'GET') fail('Method not allowed', 405);
                 const targetUrl = validateQrUrl(u.searchParams.get('text') || '');
@@ -759,10 +786,20 @@ const server = http.createServer(async (req, res) => {
                         fail('Close affected tables first', 409);
                     }
                     s.restaurant = { name, tagline, phone, tableCount: count };
+                    tableQr.ensureKeys(s);
                 });
                 db.logSecurityEvent('INFO', 'ADMIN_SETTINGS_UPDATE', ipHash, { tableCount: count });
                 emit('update', 'Restaurant settings updated');
                 return send(req, res, 200, { ok: true });
+            }
+
+            if (p === '/api/admin/engagement') {
+                if (m !== 'PUT') fail('Method not allowed',405);
+                const value=engagement.settings(b);
+                db.updateState(s=>{s.engagement=value;});
+                db.logSecurityEvent('INFO','ADMIN_ENGAGEMENT_UPDATE',ipHash);
+                emit('update','Review and social settings updated');
+                return send(req,res,200,{ok:true});
             }
 
             if (p === '/api/admin/payment-settings') {
@@ -927,16 +964,26 @@ const server = http.createServer(async (req, res) => {
             fail('Not found', 404);
         }
 
+        // Read-only QR preflight; never returns the token or restaurant coordinates.
+        if (p === '/api/table/verify') {
+            if (m !== 'POST') fail('Method not allowed',405);
+            assertAllowedKeys(b,['table','qrKey'],'table QR');
+            const s=db.readState(), table=requireString(b.table,'table',{min:1,max:20});
+            if(!validTable(s,table))fail('Invalid table QR.',403);
+            tableQr.verify(s,table,b.qrKey);
+            return send(req,res,200,{ok:true});
+        }
         // Both dine-in and takeaway require physical-location verification.
         if (p === '/api/join') {
             if (m !== 'POST') fail('Method not allowed', 405);
             limiter.consume(`geo-join:${ip}`, config.rateLimits.networkJoinMax, 600000);
-            assertAllowedKeys(b, ['table', 'location', 'pin'], 'location verification');
+            assertAllowedKeys(b, ['table', 'location', 'pin', 'qrKey'], 'location verification');
             const table = requireString(b.table, 'table', { min: 1, max: 20 });
             pinLimit(ip, table, b);
             const nowMs = Date.now(), token = randomToken(18), tokenHash = sha256(token), csrfToken = randomToken(18);
             const billView = db.updateState(s => {
                 if (table !== 'Takeaway' && !validTable(s, table)) fail('Invalid table');
+                tableQr.verify(s,table,b.qrKey);
                 let x = table === 'Takeaway' ? null : activeTable(s, table);
                 if (x && x.status !== 'Open') fail('Table is billing. Ask staff.',409);
                 const byPin = verifyPresence(s, table, x?.id || null, b);
@@ -966,7 +1013,33 @@ const server = http.createServer(async (req, res) => {
             const table = resolveRequestedTable(s, req, u, null);
             const authGuest = authenticateGuest(s, req, table, cookies);
             guestLimit("bill-read", authGuest, config.rateLimits.billReadMax, 60000);
-            return send(req, res, 200, { ...view(s, authGuest.session), csrfToken: authGuest.match.record.csrfToken || '' }, { cache: 'private' });
+            const v=view(s,authGuest.session);
+            if(v.status==='Closed'&&v.payment?.status==='Paid')v.engagement=engagement.customer(s);
+            return send(req, res, 200, { ...v, csrfToken: authGuest.match.record.csrfToken || '' }, { cache: 'private' });
+        }
+
+        // Count at most one outbound click per channel per verified bill. No external requests.
+        if(p==='/api/engagement/click'){
+            if(m!=='POST')fail('Method not allowed',405);
+            assertAllowedKeys(b,['table','paymentId','channel'],'engagement click');
+            const channel=b.channel;
+            if(!['google','instagram'].includes(channel))fail('Invalid engagement channel');
+            const paymentId=requireString(b.paymentId,'payment id',{min:1,max:80,pattern:/^BILL-[A-F0-9]{12}$/});
+            const s=db.readState(),table=resolveRequestedTable(s,req,u,b),guest=authenticateGuest(s,req,table,cookies);
+            verifyCsrfHeader(req,guest.match.record.csrfToken);
+            guestLimit('engagement',guest,12,60000);
+            const pay=s.payments.filter(p=>p.sessionId===guest.session.id).at(-1);
+            if(guest.session.status!=='Closed'||pay?.status!=='Paid'||pay.id!==paymentId)fail('Verified paid bill required',403);
+            if(!engagement.customer(s)[channel+'Url'])fail('Engagement channel unavailable',403);
+            if(pay.engagementClicks?.[channel]!==true){
+                db.updateState(state=>{
+                    const current=state.payments.find(p=>p.id===paymentId&&p.sessionId===guest.session.id&&p.status==='Paid');
+                    if(!current)fail('Verified paid bill required',403);
+                    current.engagementClicks={...current.engagementClicks,[channel]:true};
+                });
+                emit('update','Customer engagement updated');
+            }
+            return send(req,res,200,{ok:true});
         }
 
         if (p === '/api/bill/qr') {
@@ -1019,7 +1092,7 @@ const server = http.createServer(async (req, res) => {
 
         if (p === '/api/orders') {
             if (m !== 'POST') fail('Method not allowed', 405);
-            assertAllowedKeys(b, ['table', 'requestId', 'customer', 'notes', 'items', 'location', 'pin'], 'order');
+            assertAllowedKeys(b, ['table', 'requestId', 'customer', 'notes', 'items', 'location', 'pin', 'qrKey'], 'order');
             const requestId = requireString(b.requestId, 'requestId', { min: 8, max: 80, pattern: /^[A-Za-z0-9_-]{8,80}$/ });
             const customer = optionalString(b.customer, 'customer name', { max: 80 });
             const notes = optionalString(b.notes, 'special instructions', { max: 500, allowNewlines: true });
@@ -1031,6 +1104,7 @@ const server = http.createServer(async (req, res) => {
                 const table = resolveRequestedTable(s, req, u, b);
                 const authGuest = authenticateGuest(s, req, table, cookies);
                 verifyCsrfHeader(req, authGuest.match.record.csrfToken);
+                tableQr.verify(s,table,b.qrKey);
                 guestLimit("order", authGuest, config.rateLimits.orderMax, 60000);
                 const x = authGuest.session;
                 if (x.status !== 'Open') fail('Bill is locked. Ask staff.');
@@ -1182,7 +1256,7 @@ const server = http.createServer(async (req, res) => {
         if (!res.headersSent) {
             const status = err.status || 500;
             if ([400,403,429].includes(status) && ['/api/join','/api/orders'].includes((req.url||'').split('?')[0])) db.logSecurityEvent('WARN','ORDER_ACCESS_OR_VALIDATION_FAILED',ipHash,{status});
-            const payload = { error: err.status ? err.message : 'Server error', ...(err.extra?.mfaRequired ? { mfaRequired: true } : {}) };
+            const payload = { error: err.status ? err.message : 'Server error', ...(err.extra?.mfaRequired ? { mfaRequired: true } : {}), ...(err.extra?.geoCode ? {geoCode:err.extra.geoCode} : {}) };
             const clearCookies = [];
             if (err.extra?.clearCookie) {
                 const sameSite = err.extra.clearCookie === 'ab_admin_session' ? 'Strict' : 'Lax';

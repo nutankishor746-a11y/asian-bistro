@@ -51,6 +51,7 @@ function generateTotp(secretBase32, nowMs = Date.now()) {
     return String(code % 1000000).padStart(6, '0');
 }
 
+let tableKeys = {};
 class Client {
     constructor(baseUrl) {
         this.baseUrl = baseUrl;
@@ -78,6 +79,7 @@ class Client {
     }
 
     async req(url, { method = 'GET', body = undefined, headers = {}, omitCsrf = false } = {}) {
+        if (['/api/join','/api/orders'].includes(url) && body && typeof body==='object' && tableKeys[body.table] && !Object.hasOwn(body,'qrKey')) body={...body,qrKey:tableKeys[body.table]};
         const h = { ...headers };
         if (body !== undefined && !h['Content-Type']) h['Content-Type'] = 'application/json';
         if (!h['Content-Type'] && method !== 'GET') h['Content-Type'] = 'application/json';
@@ -356,6 +358,7 @@ async function stopServer(child) {
         assert.equal(ssrfPush.status, 400);
 
         // Location verification, retired approval API, and guest security.
+        tableKeys=(await admin.req('/api/admin/table-keys')).data.keys;
         const configured=await admin.req('/api/admin/geofence',{method:'PUT',body:{latitude:23.25,longitude:77.4,radius:50,maxAccuracy:25}});assert.equal(configured.status,200);
         const jr=await guest.req('/api/join/request',{method:'POST',body:{table:'1'}});assert.equal(jr.status,410);
         const redeem1=await guest.req('/api/join',{method:'POST',body:{table:'1',location:{latitude:23.25,longitude:77.4,accuracy:5,timestamp:Date.now()}}});assert.equal(redeem1.status,200);

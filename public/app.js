@@ -2,8 +2,13 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const money = n => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 
-let table = new URLSearchParams(location.search).get('table') || 'Takeaway';
-if (!/^[1-9]\d{0,2}$/.test(table)) table = 'Takeaway';
+const pageParams = new URLSearchParams(location.search);
+const table = pageParams.get('table') ?? 'Takeaway';
+// Fragment keeps QR credentials out of HTTP URL logs and referrers.
+const qrKey = new URLSearchParams(location.hash.slice(1)).get('key') || '';
+let qrValid = table === 'Takeaway' && !qrKey;
+let qrMessage = 'Scan the original QR code at your table to start ordering.';
+const qrProof = () => table==='Takeaway' ? {} : {qrKey};
 
 const joinMetaKey = 'ab44-join-meta-' + table;
 const activeFlagKey = 'ab44-active-' + table;
@@ -23,6 +28,7 @@ let menu = [];
 let cart = [];
 let active = 'All';
 let bill = null;
+let completedPayment = null;
 let drawer = '';
 let detailId = '';
 let detailQty = 1;
@@ -67,7 +73,7 @@ async function api(url, method = 'GET', data) {
     if (conditionalBill && r.status === 304 && epoch === sessionEpoch && taggedBill) return taggedBill;
     const d = await r.json();
     if (conditionalBill && epoch === sessionEpoch && r.ok) { billTag = r.headers.get('ETag') || ''; taggedBill = d; }
-    if (!r.ok) throw Object.assign(Error(d.error || 'Request failed'), { status: r.status, retryAfter: Number(r.headers.get('Retry-After') || 0) });
+    if (!r.ok) throw Object.assign(Error(d.error || 'Request failed'), { status: r.status, geoCode: d.geoCode, retryAfter: Number(r.headers.get('Retry-After') || 0) });
     return d;
 }
 
@@ -80,6 +86,7 @@ function notice(t) {
 }
 
 function resetSession() {
+    completedPayment = null;
     clearTimeout(notice.timer);
     $('#notice').hidden = true;
     $('#notice').textContent = '';
@@ -102,6 +109,7 @@ function resetSession() {
 }
 
 function applySession(d) {
+    completedPayment = null;
     clearTimeout(notice.timer);
     $('#notice').hidden = true;
     $('#notice').textContent = '';
@@ -126,34 +134,32 @@ function applySession(d) {
 function acceptBill(v, live = false) {
     if (v.csrfToken) csrfToken = v.csrfToken;
     if (v.status !== 'Closed') {
+        completedPayment = null;
         hasSession = true;
         bill = v;
         try { sessionStorage.setItem(activeFlagKey, '1'); } catch {}
         return true;
     }
-    const paid = live && bill?.id === v.id && bill.status === 'Billing' && v.payment?.status === 'Paid';
-    const offerReceipt = paid && drawer === 'bill';
-    const p = v.payment;
+    const paid = v.payment?.status === 'Paid';
+    const previous=completedPayment;
     resetSession();
     if (paid) {
-        notice('Payment confirmed. Thank you for dining with us!');
-        if (offerReceipt) {
-            const e = $('#notice');
-            e.textContent = 'Payment confirmed. Thank you! ';
-            const btn = document.createElement('button');
-            btn.className = 'add';
-            btn.id = 'paidReceipt';
-            btn.textContent = 'Save receipt';
-            btn.onclick = () => receipt(p);
-            e.appendChild(btn);
-            e.hidden = false;
-        }
+        completedPayment={payment:v.payment,engagement:v.engagement||{},csrf:v.csrfToken||''};
+        let dismissed=false;
+        try{dismissed=sessionStorage.getItem('ab-thanks-'+table)===v.payment.id;}catch{}
+        if(!dismissed&&previous?.payment.id!==v.payment.id)show('thanks');
+        else notice('Payment confirmed. Your receipt is available under My bill.');
     }
     return false;
 }
 
 function joinView() {
     const e = $('#joinBox');
+    if (!qrValid) {
+        e.classList.remove('ab-joined');
+        e.innerHTML = `<div class="ab-verify-head"><div><b>Table QR required</b><p class="muted">${esc(qrMessage)}${bill ? ' Your existing bill is still available.' : ''}</p></div></div>`;
+        return;
+    }
     if (bill) {
         e.classList.add('ab-joined');
         e.innerHTML = `<div class="join-row"><div class="ab-join-copy"><b><span class="ab-status-dot" aria-hidden="true">✓</span> ${esc(bill.status === 'Open' ? 'Table access verified' : 'Dining session ' + bill.status.toLowerCase())}</b><div class="muted">Current bill: ${money(bill.total)}</div></div><button class="add ab-leave" id="leave">Leave device session</button></div>`;
@@ -180,8 +186,30 @@ function joinView() {
 function currentLocation() {
     return new Promise((resolve,reject)=>{
         if (!window.isSecureContext || !navigator.geolocation) return reject(Error('Location requires a trusted HTTPS connection. Ask staff for help.'));
-        navigator.geolocation.getCurrentPosition(p=>resolve({latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,timestamp:p.timestamp}),e=>reject(Error('Location unavailable: '+e.message)),{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+        let samples=[], watcher, timer, finished=false;
+        const finish = err => {
+            if(finished)return;finished=true;clearTimeout(timer);
+            if(watcher!==undefined)navigator.geolocation.clearWatch(watcher);
+            const fresh=samples.filter(p=>Date.now()-p.timestamp<20000);
+            fresh.sort((a,b)=>a.accuracy-b.accuracy || b.timestamp-a.timestamp);
+            if(fresh.length && err?.code!==1)resolve(fresh[0]);else reject(Error('Location unavailable. Enable precise location, retry or ask staff for a PIN.'));
+        };
+        timer=setTimeout(()=>finish(),10000);
+        try { watcher=navigator.geolocation.watchPosition(p=>{
+            const c=p.coords;
+            if(!Number.isFinite(c.latitude)||!Number.isFinite(c.longitude)||!Number.isFinite(c.accuracy)||c.accuracy<=0||!Number.isFinite(p.timestamp)||Date.now()-p.timestamp>20000)return;
+            if(!samples.some(s=>s.timestamp===p.timestamp)) samples.push({latitude:c.latitude,longitude:c.longitude,accuracy:c.accuracy,timestamp:p.timestamp});
+            if(samples.length>=3 || (samples.length>=2&&Math.min(...samples.map(s=>s.accuracy))<=15))finish();
+        },e=>{if(e.code===1)finish(e);},{enableHighAccuracy:true,maximumAge:0,timeout:10000}); if(finished)navigator.geolocation.clearWatch(watcher); } catch(e) { finish(e); }
     });
+}
+// Retry only ambiguous/low-accuracy GPS failures; never override an outside result.
+async function withLocation(send, status) {
+    for(let attempt=0;attempt<2;attempt++){
+        if(status)status.textContent=attempt?'GPS signal unclear. Retrying fresh location…':'Finding your best GPS reading…';
+        try{return await send({location:await currentLocation()});}
+        catch(e){if(attempt || !['accuracy','edge'].includes(e.geoCode))throw e;}
+    }
 }
 function staffPin() {
     const pin=prompt('Enter the one-time six-digit PIN from restaurant staff.');
@@ -189,15 +217,15 @@ function staffPin() {
     return pin.trim();
 }
 async function requestJoin(usePin) {
-    if (busy || hasSession) return;
+    if (busy || hasSession || !qrValid) return;
     busy=true; sessionEpoch++;
     const btn=$('#join'), pinBtn=$('#joinPin'), status=$('#joinStatus');
     if(btn) { btn.disabled=true; btn.textContent=usePin?'Verifying access…':'Verifying location…'; }
     if(pinBtn) pinBtn.disabled=true;
     if(status) { status.hidden=false; status.classList.remove('ab-error'); status.textContent=usePin?'Enter your staff access code.':'Allow precise location access when asked by your browser.'; }
     try {
-        const proof=usePin?{pin:staffPin()}:{location:await currentLocation()};
-        applySession(await api('/api/join','POST',{table,...proof}));
+        const join=proof=>api('/api/join','POST',{table,...qrProof(),...proof});
+        applySession(usePin ? await join({pin:staffPin()}) : await withLocation(join,status));
         pinGrant=usePin;
         // The verified access bar is the confirmation; avoid duplicating it in a toast.
     } catch(err) {
@@ -239,8 +267,8 @@ function render() {
 
 function change(id, d) {
     if (busy) return;
-    if (!bill || bill.status !== 'Open') {
-        notice('Verify your location to start ordering.');
+    if (!qrValid || !bill || bill.status !== 'Open') {
+        notice(qrValid?'Verify your location to start ordering.':qrMessage);
         $('#joinBox').scrollIntoView({ behavior: 'smooth' });
         return;
     }
@@ -311,12 +339,13 @@ async function refresh(force = false) {
 }
 
 function show(which) {
+    if(which==='bill'&&!bill&&completedPayment)which='thanks';
     if (!drawer) returnFocus=document.activeElement;
     drawer = which;
     $('#drawer').classList.add('open');
     document.body.classList.add('ab-drawer-open');
-    $('#drawerTitle').textContent = which === 'cart' ? 'Your order' : which === 'detail' ? 'Dish details' : 'Your table bill';
-    if(which==='cart') cartView(); else if(which==='detail') detailView(); else billView();
+    $('#drawerTitle').textContent = which === 'cart' ? 'Your order' : which === 'detail' ? 'Dish details' : which==='thanks'?'Payment complete':'Your table bill';
+    if(which==='cart') cartView(); else if(which==='detail') detailView(); else if(which==='thanks') thanksView(); else billView();
     $('.cart').scrollTop=0;
     $('#close').focus({preventScroll:true});
     if (which === 'bill') refresh(true).catch(() => {});
@@ -324,6 +353,7 @@ function show(which) {
 
 function closeDrawer() {
     if(busy) return;
+    if(drawer==='thanks'&&completedPayment)try{sessionStorage.setItem('ab-thanks-'+table,completedPayment.payment.id);}catch{}
     $('#drawer').classList.remove('open');
     document.body.classList.remove('ab-drawer-open');
     drawer=''; orderConfirmed=false;
@@ -337,12 +367,12 @@ function detailView() {
     const already=cart.find(x=>x.id===item.id)?.qty || 0;
     const limit=Math.max(0,30-already);
     detailQty=Math.min(Math.max(1,detailQty),Math.max(1,limit));
-    e.innerHTML=`<div class="ab-detail">${image(item)}<span class="category-tag">${esc(item.category)}</span><h3>${esc(item.name)}</h3><div class="price">${money(item.price)}</div>${item.demo?'<p class="muted">Sample photo</p>':''}${item.description?`<p>${esc(item.description)}</p>`:''}<div class="ab-detail-qty"><b>Quantity</b><div class="stepper"><button id="detailMinus" aria-label="Decrease quantity" ${detailQty<=1?'disabled':''}>−</button><span>${detailQty}</span><button id="detailPlus" aria-label="Increase quantity" ${detailQty>=limit?'disabled':''}>+</button></div></div><button class="primary full" id="detailAdd" ${!item.available||!limit?'disabled':''}>${!item.available?'Out of stock':!limit?'Maximum quantity reached':bill?.status==='Open'?'Add to order · '+money(item.price*detailQty):'Verify location to order'}</button></div>`;
+    e.innerHTML=`<div class="ab-detail">${image(item)}<span class="category-tag">${esc(item.category)}</span><h3>${esc(item.name)}</h3><div class="price">${money(item.price)}</div>${item.demo?'<p class="muted">Sample photo</p>':''}${item.description?`<p>${esc(item.description)}</p>`:''}<div class="ab-detail-qty"><b>Quantity</b><div class="stepper"><button id="detailMinus" aria-label="Decrease quantity" ${detailQty<=1?'disabled':''}>−</button><span>${detailQty}</span><button id="detailPlus" aria-label="Increase quantity" ${detailQty>=limit?'disabled':''}>+</button></div></div><button class="primary full" id="detailAdd" ${!item.available||!limit?'disabled':''}>${!item.available?'Out of stock':!limit?'Maximum quantity reached':qrValid&&bill?.status==='Open'?'Add to order · '+money(item.price*detailQty):'Verify location to order'}</button></div>`;
     $('#detailMinus').onclick=()=>{ detailQty--; detailView(); };
     $('#detailPlus').onclick=()=>{ detailQty++; detailView(); };
     $('#detailAdd').onclick=()=>{
         if(busy) return;
-        if(bill?.status!=='Open') { closeDrawer(); notice('Verify your location to start ordering.'); $('#joinBox').scrollIntoView({behavior:'smooth'}); return; }
+        if(!qrValid||bill?.status!=='Open') { closeDrawer(); notice(qrValid?'Verify your location to start ordering.':qrMessage); $('#joinBox').scrollIntoView({behavior:'smooth'}); return; }
         const live=menu.find(d=>d.id===detailId);
         if(!live?.available || live.price!==item.price) { detailView(); return; }
         const existing=cart.find(x=>x.id===detailId);
@@ -358,7 +388,7 @@ function cartView() {
         + `<div class="cart-total">Total <span>${money(cart.reduce((a, i) => a + i.qty * i.price, 0))}</span></div><div class="field"><label for="name">Name (optional)</label><input id="name" autocomplete="given-name" value="${esc(oldName)}"></div><div class="field"><label for="notes">Special instructions</label><textarea id="notes" rows="2">${esc(oldNotes)}</textarea></div><div class="ab-checkout-actions"><button class="primary full" id="place" ${busy || !cart.length ? 'disabled' : ''}>Place order</button><button class="add full ab-secondary" id="placePin" ${busy || !cart.length ? 'disabled' : ''}>Use staff PIN</button><p class="ab-inline-status" id="orderStatus" role="status" hidden></p><p class="muted">Location is checked before ordering. Payment after all dishes are served.</p></div>`;
     e.querySelectorAll('[data-c]').forEach(b => { b.onclick = () => change(b.dataset.c, +b.dataset.delta); });
     const submitOrder = async (usePin) => {
-        if (busy) return;
+        if (busy || !qrValid) return;
         busy = true;
         sessionEpoch++;
         const name = $('#name').value;
@@ -370,14 +400,14 @@ function cartView() {
         $('#orderStatus').hidden=false;
         $('#orderStatus').textContent='Please keep this screen open.';
         try {
-            const proof = usePin ? {pin:staffPin()} : pinGrant ? {} : {location:await currentLocation()};
-            await api('/api/orders', 'POST', {
-                table, ...proof,
+            const submit=proof=>api('/api/orders', 'POST', {
+                table, ...qrProof(), ...proof,
                 requestId,
                 customer: name,
                 notes,
                 items: cart.map(({ id, price, qty }) => ({ id, price, qty }))
             });
+            if(usePin)await submit({pin:staffPin()});else if(pinGrant)await submit({});else await withLocation(submit,$('#orderStatus'));
             pinGrant = false;
             cart = [];
             requestId = '';
@@ -491,6 +521,24 @@ async function action(url, data) {
     } finally {
         busy = false;
     }
+}
+
+function thanksView() {
+    const e=$('#drawerBody'),done=completedPayment;
+    if(!done||done.payment.status!=='Paid'){e.textContent='No verified payment.';return;}
+    const p=done.payment,g=done.engagement;
+    // Only trusted HTTPS URLs supplied by the server are rendered. External links are optional.
+    function social(channel,url,title,copy,label){
+        if(!url)return '';
+        return `<section class="ab-eng-social"><div class="ab-eng-copy"><b>${title}</b><p>${copy}</p></div>${channel==='google'?'<div class="ab-eng-prompts"><p>Not sure what to write? You could mention:</p><ul aria-label="Review topic suggestions"><li>Food &amp; taste</li><li>Service &amp; staff</li><li>Ambience</li><li>Cleanliness</li><li>Value for money</li><li>Waiting time</li></ul><p>Share what you liked or what could be better.</p></div>':''}<a class="ab-eng-link ab-eng-${channel}" data-engagement="${channel}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label} <span aria-hidden="true">↗</span></a></section>`;
+    }
+    e.innerHTML=`<div class="ab-engagement"><header class="ab-eng-paid"><span class="ab-eng-check" aria-hidden="true">✓</span><p class="ab-eng-kicker">${esc(p.restaurant||'ASIAN BISTRO')}</p><h3>Payment successful!</h3><strong>${money(p.total)}</strong><p>Payment verified · ${esc(p.table==='Takeaway'?'Takeaway':'Table '+String(p.table).padStart(2,'0'))}</p></header><div class="ab-eng-thanks"><h3>Thank you for dining with us!</h3><p>We hope you enjoyed your experience.</p></div>${social('google',g.googleUrl,'Share your experience','Your honest feedback matters to us.','Review us on Google')}${social('instagram',g.instagramUrl,'Stay connected','Discover new dishes, offers and updates.','Follow us on Instagram')}<button class="primary full ab-eng-receipt" id="engReceipt">View / Download receipt</button><button class="add ab-eng-done" id="engDone">Done · Back to menu</button></div>`;
+    $('#engReceipt').onclick=()=>receipt(p);
+    $('#engDone').onclick=closeDrawer;
+    e.querySelectorAll('[data-engagement]').forEach(a=>a.addEventListener('click',()=>{
+        // Keepalive is best effort; never delay external navigation or require feedback.
+        fetch('/api/engagement/click',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-CSRF-Token':done.csrf,'X-Table':table},body:JSON.stringify({table,paymentId:p.id,channel:a.dataset.engagement})}).catch(()=>{});
+    }));
 }
 
 function receipt(p) {
@@ -612,8 +660,13 @@ $('#drawer').onclick = e => { if (e.target.id === 'drawer') $('#close').click();
     busy = true;
     const hadSessionFlag = (() => { try { return sessionStorage.getItem(activeFlagKey) === '1'; } catch { return false; } })();
     try {
+        if(table !== 'Takeaway' && /^[1-9]\d{0,2}$/.test(table) && /^[a-f0-9]{48}$/.test(qrKey)){
+            try {await api('/api/table/verify','POST',{table,qrKey});qrValid=true;}
+            catch(e){qrMessage=e.message;}
+        }
+        // A legacy bare link can still access an already-authenticated bill, never new orders.
         try {
-            acceptBill(await api('/api/bill?table=' + encodeURIComponent(table)));
+            if(qrValid || (!qrKey && /^[1-9]\d{0,2}$/.test(table)))acceptBill(await api('/api/bill?table=' + encodeURIComponent(table)));
         } catch (err) {
             if ([401, 410].includes(err.status)) {
                 resetSession();
