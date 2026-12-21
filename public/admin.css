@@ -3,6 +3,18 @@
 /* V4.5 — Daily orders and bills archive */
 .daily-heading,.daily-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.daily-heading{margin-bottom:18px}.daily-heading h2{font-size:19px;margin:0 0 4px}.daily-heading p{margin:0}.daily-warning{display:flex;justify-content:space-between;align-items:center;gap:12px}.daily-group{border:1px solid var(--line);border-radius:12px;margin:12px 0;overflow:hidden;background:#fff}.daily-row{padding:14px 16px;background:#f8faf7}.daily-toggle{display:flex;align-items:center;gap:12px;flex:1;min-width:0;border:0;background:transparent;text-align:left;color:#25372d;padding:6px 0}.daily-toggle strong,.daily-toggle small{display:block}.daily-toggle small{font-size:12px;color:var(--muted);margin-top:5px;line-height:1.5}.daily-chevron{color:#44634e;font-size:20px}.daily-export,.daily-heading .add,.daily-warning .add{background:#e7eee8;color:#244638;border-radius:8px;white-space:nowrap}.daily-body{padding:16px;border-top:1px solid var(--line)}.daily-body h3{font-size:15px;margin:20px 0 12px}.daily-summary{display:flex;flex-wrap:wrap;gap:12px 24px;padding:12px;background:#eef3ec;border-radius:9px;color:#4e6355;font-size:12px}.daily-summary b{display:block;font-size:17px;color:#243c30;margin-top:5px}@media(max-width:560px){.daily-row{padding:10px;align-items:flex-start;flex-wrap:wrap}.daily-toggle{flex-basis:100%}.daily-body{padding:10px}.daily-warning{align-items:flex-start;flex-direction:column}.daily-heading{flex-wrap:wrap}}
 
+.login-password { position:relative; min-width:0; }
+.login-password input { display:block; padding-right:44px; }
+.login-password input::-ms-reveal { display:none; }
+.login-password button {
+    position:absolute; top:0; right:0; width:44px; height:100%;
+    display:grid; place-items:center; padding:0; border:0; border-radius:9px;
+    background:transparent; color:var(--muted);
+}
+.login-password button:hover { color:var(--dark); }
+.admin-v2 .login-password button:focus-visible { outline-offset:-4px; }
+.login-password input[type="password"] + button .eye-slash { display:none; }
+
 /* V5.0 location security */
 .geo-panel { max-width: 780px; }
 .geo-coordinates { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:12px; }

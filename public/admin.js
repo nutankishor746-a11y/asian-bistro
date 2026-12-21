@@ -71,7 +71,28 @@ function toast(msg) {
 }
 
 function login() {
-    $('#app').innerHTML = '<div class="login"><div class="eyebrow">Restaurant workspace · V5.0</div><h1>ASIAN BISTRO</h1><div class="field"><label>Admin password</label><input id="pass" type="password" autocomplete="current-password"></div><div class="field" id="totpWrap" hidden><label>Authenticator code (6 digits)</label><input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"></div><button class="primary full" id="signin">Sign in</button><p id="err" class="muted"></p></div>';
+    $('#app').innerHTML = `<div class="login"><div class="eyebrow">Restaurant workspace · V5.0</div><h1>ASIAN BISTRO</h1>
+        <div class="field"><label for="pass">Admin password</label>
+            <div class="login-password">
+                <input id="pass" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+                <button id="togglePassword" type="button" aria-label="Show password" aria-controls="pass">
+                    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                        <path class="eye-slash" d="M3 3l18 18"/>
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <div class="field" id="totpWrap" hidden><label>Authenticator code (6 digits)</label><input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="000000"></div><button class="primary full" id="signin">Sign in</button><p id="err" class="muted"></p></div>`;
+    const password = $('#pass');
+    const toggle = $('#togglePassword');
+    toggle.onpointerdown = e => e.preventDefault(); // Keep the input focused while typing.
+    toggle.onclick = () => {
+        const show = password.type === 'password';
+        password.type = show ? 'text' : 'password';
+        toggle.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    };
     const submitLogin = async () => {
         try {
             const payload = { password: $('#pass').value };
